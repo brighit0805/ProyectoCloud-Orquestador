@@ -73,7 +73,13 @@ IPS_ACCESO = {"vm1": "10.0.10.31", "vm3": "10.0.10.33"}
 PREFIJO_ACCESO = 24
 
 # VLAN de los enlaces entre VMs (una por enlace) -- requiere bridge OVS real, ver nota arriba
-VLAN_INICIO, VLAN_FIN = 3000, 3099
+VLAN_INICIO, VLAN_FIN = 3000, 3999     # el servicio lo lee de aquí (antes usaba su propio 3000-3999)
+
+# VLAN de enlace únicas por servidor en vez de en todo el clúster (solo con QINQ activo y el
+# driver Linux): dos slices pueden repetir una VLAN de enlace si no comparten ningún servidor,
+# porque la S-VLAN de cada slice los separa en ovs1. Así QinQ sí levanta el límite de 4094
+# enlaces. Apagado hasta probarlo en el clúster (ver PR).
+VLAN_POR_HOST = False
 
 # Control de broadcast (R5, slice_orchestrator/control_broadcast.py).
 # Lo que no se configure aquí NO se toca en el clúster:
