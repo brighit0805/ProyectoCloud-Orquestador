@@ -222,8 +222,21 @@ def _mostrar_slice(d: dict[str, Any]) -> str:
                 ip_worker = worker.get("ip", n["host"])
                 cred = CREDENCIALES.get(n["flavor"])
                 usuario = cred[0] if cred else "<usuario>"
-                sal.append(f"  {n['clave']}: ssh -p {n['puerto_ssh']} {usuario}@{ip_worker}"
-                           f"  (vm_ip={n['ip_acceso']})")
+                # Hallazgo 29-nov: la IP del worker es de la red interna de
+                # gestion del cluster -- NO se alcanza directo desde fuera
+                # (confirmado en vivo: ni siquiera por la VPN de la PUCP).
+                # El unico punto de entrada real es el headnode, asi que se
+                # muestra el comando con ProxyJump ya armado -- si no, el
+                # usuario final prueba "ssh -p ... ip_worker" solo, le da
+                # timeout, y piensa que el SSH entrante esta roto.
+                bastion = getattr(cfg_cluster, "BASTION_SSH", None)
+                if bastion:
+                    sal.append(f"  {n['clave']}: ssh -J {bastion} -p {n['puerto_ssh']} {usuario}@{ip_worker}"
+                               f"  (vm_ip={n['ip_acceso']})")
+                else:
+                    sal.append(f"  {n['clave']}: ssh -p {n['puerto_ssh']} {usuario}@{ip_worker}"
+                               f"  (vm_ip={n['ip_acceso']}; nota: puede requerir saltar por el headnode -- "
+                               f"ssh -J <usuario>@<headnode> ...)")
             for n in nodos_con_ip_directa:
                 cred = CREDENCIALES.get(n["flavor"])
                 usuario = cred[0] if cred else "<usuario>"

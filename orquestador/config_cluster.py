@@ -67,6 +67,15 @@ HEADNODE_IP_INTERNA = "10.0.10.100"    # CONFIRMAR: no usado en modo nat_libvirt
 HEADNODE_IFACE_INTERNA = "ens4"
 RED_INTERNA = "10.0.10.0/24"           # CONFIRMAR: no usado en modo nat_libvirt
 
+# Bastion real para SSH entrante (R3/R5): los workers (192.168.201.N) NO son
+# alcanzables directo desde fuera del clúster, ni siquiera por la VPN de la
+# PUCP -- solo el headnode lo es. Confirmado en vivo el 29-nov: conexion
+# directa a un worker da "Connection timed out" desde afuera; con
+# ProxyJump por este host, conecta. Se usa SOLO para armar el hint que
+# muestra 'slice ver' (ver cli.py) -- no para ninguna operacion real del
+# orquestador. CONFIRMAR si cambia el host/usuario de entrada.
+BASTION_SSH = f"{USUARIO_SSH}@10.20.11.110"
+
 # Red de acceso de VM1 y VM3 (solo aplica si MODO_ACCESO = "headnode")
 VLAN_ACCESO = None
 IPS_ACCESO = {"vm1": "10.0.10.31", "vm3": "10.0.10.33"}

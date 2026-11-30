@@ -784,7 +784,11 @@ class TestCLI(unittest.TestCase):
         }
         texto = cli._mostrar_slice(d)
         self.assertIn("Acceso SSH entrante", texto)
-        self.assertIn("ssh -p 20007 cirros@192.168.201.1", texto)
+        # Hallazgo 29-nov: el worker no es alcanzable directo desde fuera del
+        # cluster (confirmado en vivo, ni por la VPN de la PUCP) -- el
+        # comando debe traer el salto por el bastion (headnode) ya armado.
+        self.assertIn("ssh -J", texto)
+        self.assertIn("-p 20007 cirros@192.168.201.1", texto)
         self.assertIn("vm_ip=192.168.122.50", texto)
 
     def test_mostrar_slice_no_imprime_acceso_ssh_sin_puerto(self):
