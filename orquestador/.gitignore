@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 *.bak*
 estado_*.json
+
+# Credenciales de Service Accounts M2M
+service_accounts.json
+service_accounts.json.tmp

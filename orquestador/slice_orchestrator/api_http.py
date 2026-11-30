@@ -55,11 +55,20 @@ from .control_acceso import (
 )
 from .servicio_slices import ErrorServicio, NoEncontrado, ServicioSlices
 
+from .service_accounts import GestorServiceAccounts
+from .acceso_drivers import AccesoDrivers
+from .tokens_m2m import (
+    generar_token_m2m,
+    verificar_token_m2m,
+    TTL_M2M,
+)
+
+
 logger = logging.getLogger(__name__)
 
 _svc: ServicioSlices | None = None
 _gestor: GestorUsuarios | None = None
-
+_gestor_m2m: GestorServiceAccounts | None = None
 
 def _construir_servicio(driver_nombre: str, ruta_estado: str | None) -> ServicioSlices:
     ruta_estado = ruta_estado or "estado_r1b.db"
@@ -69,6 +78,10 @@ def _construir_servicio(driver_nombre: str, ruta_estado: str | None) -> Servicio
         # en cómo arman el driver real.
         from .cli import _construir_servicio_openstack_real
         return _construir_servicio_openstack_real(ruta_estado)
+    if driver_nombre == "linux" and os.environ.get("ORQ_LINUX_REAL") == "1":
+        from .cli import _construir_servicio_linux_real
+        return _construir_servicio_linux_real(ruta_estado)
+
     return ServicioSlices(ruta_estado=ruta_estado)
 
 
@@ -101,6 +114,18 @@ class Handler(BaseHTTPRequestHandler):
             raise ErrorAcceso("Falta el header 'Authorization: Bearer <token>'")
         return verificar_token(auth[len("Bearer "):].strip())
 
+    def _sesion_m2m(self) -> dict:
+        auth = self.headers.get("Authorization", "")
+
+        if not auth.startswith("Bearer "):
+            raise CredencialesInvalidas("Falta token M2M")
+
+        sesion = verificar_token_m2m(
+            auth[len("Bearer "):].strip()
+        )
+
+        return sesion
+
     def _responder_error(self, exc: Exception) -> None:
         if isinstance(exc, PermisoInsuficiente):
             status = 403
@@ -128,6 +153,23 @@ class Handler(BaseHTTPRequestHandler):
                 rol = _gestor.autenticar(cuerpo.get("usuario", ""), cuerpo.get("contrasena", ""))
                 token = generar_token(cuerpo["usuario"], rol)
                 self._enviar_json(200, {"token": token, "rol": rol})
+            elif ruta == "/m2m/token":
+                cuerpo = self._leer_json()
+
+                cuenta = _gestor_m2m.autenticar(
+                    cuerpo.get("client_id", ""),
+                    cuerpo.get("client_secret", "")
+                )
+
+                token = generar_token_m2m(
+                    cuenta["client_id"]
+                )
+
+                self._enviar_json(200, {
+                    "access_token": token,
+                    "token_type": "Bearer",
+                    "expires_in": TTL_M2M
+                })
             elif ruta == "/slices":
                 sesion = self._sesion()
                 cuerpo = self._leer_json()
@@ -177,6 +219,46 @@ class Handler(BaseHTTPRequestHandler):
                     self._enviar_json(200, _svc.ver_slice_admin(slice_id))
                 else:
                     self._enviar_json(200, _svc.ver_slice(sesion["usuario"], slice_id))
+            elif ruta == "/m2m/hosts":
+                sesion = self._sesion_m2m()
+
+                _gestor_m2m.exigir_permiso(
+                    sesion["client_id"],
+                    "infraestructura:leer"
+                )
+
+                acceso = AccesoDrivers(_svc._driver)
+                self._enviar_json(200, acceso.consultar_hosts())
+
+            elif ruta == "/m2m/vm":
+                sesion = self._sesion_m2m()
+
+                _gestor_m2m.exigir_permiso(
+                    sesion["client_id"],
+                    "vm:leer"
+                )
+
+                host = qs.get("host", [""])[0]
+                vm = qs.get("nombre", [""])[0]
+
+                if not host or not vm:
+                    raise ErrorServicio("Indique host y nombre de VM")
+
+                acceso = AccesoDrivers(_svc._driver)
+                self._enviar_json(
+                    200, acceso.consultar_vm(host, vm)
+                )
+
+            elif ruta == "/m2m/identidad":
+                sesion = self._sesion_m2m()
+
+                _gestor_m2m.exigir_permiso(
+                    sesion["client_id"],
+                    "identidad:leer"
+                )
+
+                self._enviar_json(200, sesion)
+
             elif ruta == "/recursos":
                 sesion = self._sesion()
                 self._enviar_json(200, _svc.consumo_recursos(sesion["usuario"]))
@@ -253,9 +335,10 @@ class Handler(BaseHTTPRequestHandler):
 def crear_servidor(driver_nombre: str = "linux", ruta_estado: str | None = None,
                     ruta_usuarios: str | None = None, puerto: int = 8080,
                     host: str = "0.0.0.0") -> ThreadingHTTPServer:
-    global _svc, _gestor
+    global _svc, _gestor, _gestor_m2m
     _svc = _construir_servicio(driver_nombre, ruta_estado)
     _gestor = GestorUsuarios(ruta_usuarios)
+    _gestor_m2m = GestorServiceAccounts()
     return ThreadingHTTPServer((host, puerto), Handler)
 
 
