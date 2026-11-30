@@ -77,6 +77,10 @@ class PlanBroadcast:
     # QinQ: S-VLAN de cada slice y, por host, las C-VLAN de cada slice.
     servicio_por_slice: dict[str, int] = field(default_factory=dict)
     vlans_por_slice_host: dict[str, dict[str, set[int]]] = field(default_factory=dict)
+    # (slice, VLAN) -> servidores donde ese slice usa esa VLAN. Con VLAN por host
+    # la misma VLAN puede estar en otro servidor pero de OTRO slice: lo que
+    # decide si cruza el uplink es dónde la usa el propio slice.
+    hosts_por_slice_vlan: dict[tuple[str, int], set[str]] = field(default_factory=dict)
 
     def hosts_de_vlan(self, vlan: int) -> set[str]:
         return {h for h, vs in self.vlans_por_host.items() if vlan in vs}
@@ -89,11 +93,11 @@ class PlanBroadcast:
     def slices_que_salen(self, host: str) -> dict[str, set[int]]:
         """QinQ: por cada slice con VMs en ``host``, sus C-VLAN que cruzan el
         uplink. Un slice con todas sus VMs en el mismo servidor no aparece."""
-        salen = self.vlans_que_salen(host)
         res: dict[str, set[int]] = {}
         for sid, vlans in self.vlans_por_slice_host.get(host, {}).items():
-            if vlans & salen:
-                res[sid] = vlans & salen
+            cruzan = {v for v in vlans if len(self.hosts_por_slice_vlan.get((sid, v), ())) > 1}
+            if cruzan:
+                res[sid] = cruzan
         return res
 
     def svlans_que_salen(self, host: str) -> set[int]:
@@ -132,6 +136,7 @@ def calcular_plan(slices: Iterable[Slice]) -> PlanBroadcast:
                 plan.vlans_por_host.setdefault(nodo.host_id, set()).add(itf.vlan)
                 plan.vlans_por_slice_host.setdefault(nodo.host_id, {}).setdefault(
                     slc.id, set()).add(itf.vlan)
+                plan.hosts_por_slice_vlan.setdefault((slc.id, itf.vlan), set()).add(nodo.host_id)
                 plan.puertos_por_host.setdefault(nodo.host_id, []).append(
                     PuertoVM(slc.id, nodo.nombre, itf.mac, itf.vlan))
     for puertos in plan.puertos_por_host.values():

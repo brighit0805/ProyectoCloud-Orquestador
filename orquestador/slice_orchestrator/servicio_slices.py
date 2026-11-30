@@ -303,12 +303,22 @@ class ServicioSlices:
         return hosts
 
     def _allocator(self) -> network_manager.VLANAllocator:
-        alloc = network_manager.VLANAllocator()
+        alloc = network_manager.VLANAllocator(
+            inicio=int(getattr(cfg_cluster, "VLAN_INICIO", 3000)),
+            fin=int(getattr(cfg_cluster, "VLAN_FIN", 3999)),
+            por_host=self._vlan_por_host())
         for slc in self._slices.values():
             if slc.estado == EstadoSlice.ACTIVO:
                 alloc.restaurar(slc.id, [e.vlan_id for e in slc.enlaces if e.vlan_id is not None],
-                                slc.vlan_servicio)
+                                slc.vlan_servicio, network_manager.hosts_por_vlan(slc))
         return alloc
+
+    def _vlan_por_host(self) -> bool:
+        """VLAN de enlace únicas por servidor (y no en todo el clúster): solo si
+        se pidió en config_cluster, QinQ está activo y el driver lo admite (Linux)."""
+        qinq = getattr(cfg_cluster, "QINQ", None) or {}
+        return bool(getattr(cfg_cluster, "VLAN_POR_HOST", False) and qinq.get("activo")
+                    and getattr(self._driver, "admite_vlan_por_host", False))
 
     def _actualizar_control_broadcast(self) -> dict | None:
         """R5: recalcula el plan de broadcast con TODOS los slices activos y

@@ -574,7 +574,8 @@ def editar_slice_desplegado(
 
         # --- 2) Reservar VLAN + crear la red de cada enlace nuevo ---
         for enlace in enlaces_agregados:
-            vlan_id = vlan_allocator.reservar_una(slc_nuevo.id)
+            vlan_id = vlan_allocator.reservar_una(
+                slc_nuevo.id, network_manager.hosts_de_enlace(slc_nuevo, enlace))
             enlace.vlan_id = vlan_id
             enlace.nombre_red = f"br-{slc_nuevo.id}-vivo-vlan{vlan_id}"
             ejecutados.append({"accion": "vlan_vivo", "vlan_id": vlan_id})

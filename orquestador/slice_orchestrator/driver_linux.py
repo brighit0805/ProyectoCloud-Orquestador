@@ -70,6 +70,9 @@ class DriverLinux:
     # modo REAL porque nada sabía CUÁLES eran los workers ni cómo conectarse).
     # Solo se usa en modo REAL; en modo SIMULADO queda vacío sin efecto.
     hosts_conocidos: list[Host] = field(default_factory=list)
+    # Con QinQ, cada br-int ve una VLAN de enlace una sola vez aunque otro
+    # slice la use en otro servidor (ver network_manager.VLANAllocator).
+    admite_vlan_por_host = True
     # Último reporte de aplicar_control_broadcast (R5): comandos por host y errores.
     ultimo_control_broadcast: dict | None = None
     # MTU de las interfaces de enlace de las VMs. Con QinQ cada trama lleva dos

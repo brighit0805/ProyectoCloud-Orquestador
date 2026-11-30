@@ -25,11 +25,25 @@ from .models import Slice, TipoTopologia
 
 @dataclass
 class VLANAllocator:
-    """Reserva VLAN sin repetirlas mientras el proceso esté activo.
+    """Reserva las VLAN de enlace (C-VLAN) y la S-VLAN de cada slice.
 
-    El rango debe reemplazarse por el asignado oficialmente al grupo.
-    En una versión posterior, estas reservas se persistirán en la base
-    de datos para coordinar varios procesos del orquestador.
+    Dos modos:
+
+    * **Global** (``por_host=False``, el de siempre): una VLAN de enlace no se
+      repite en todo el sistema. Es lo necesario sin QinQ (la VLAN de enlace
+      viaja sola por el uplink) y en OpenStack (Neutron exige un
+      segmentation_id único por physnet).
+    * **Por host** (``por_host=True``, solo con QinQ en el clúster Linux): la
+      misma VLAN se puede repetir en slices distintos mientras no coincidan en
+      ningún servidor. Entre servidores la separa la S-VLAN de cada slice, y
+      dentro de un servidor no hay choque porque cada br-int la ve una sola
+      vez. Dentro de un mismo slice todas sus VLAN siguen siendo distintas:
+      sus enlaces comparten la misma S-VLAN en ovs1, así que repetir una
+      C-VLAN uniría dos enlaces del slice.
+
+    Así el número de enlaces deja de estar limitado por el rango de VLAN en
+    todo el clúster (hasta 4094 por servidor y por slice), que es lo que se
+    busca con QinQ.
     """
 
     inicio: int = 3000
@@ -39,25 +53,62 @@ class VLANAllocator:
     # aparte para que en logs y en ovs1 no se confunda una con otra.
     inicio_servicio: int = 2000
     fin_servicio: int = 2999
+    por_host: bool = False
     _reservas: dict[str, list[int]] = field(default_factory=dict)
     _servicio: dict[str, int] = field(default_factory=dict)
+    # (slice_id, vlan) -> hosts donde se usa; None = sin ubicar (cuenta en todos)
+    _hosts: dict[tuple[str, int], frozenset | None] = field(default_factory=dict)
 
-    def reservar(self, slice_id: str, cantidad: int) -> list[int]:
+    # -------------------------------------------------------- ocupación
+    def _choca(self, vlan: int, slice_id: str, hosts: frozenset | None) -> bool:
+        """True si ``vlan`` no se puede usar para un enlace de ``slice_id``
+        en ``hosts``."""
+        if vlan in self._reservas.get(slice_id, []):
+            return True                                   # dentro del slice, nunca se repite
+        for sid, vlans in self._reservas.items():
+            if sid == slice_id or vlan not in vlans:
+                continue
+            if not self.por_host:
+                return True
+            otros = self._hosts.get((sid, vlan))
+            if hosts is None or otros is None or hosts & otros:
+                return True
+        return False
+
+    def _primera_libre(self, slice_id: str, hosts: frozenset | None) -> int:
+        for vlan in range(self.inicio, self.fin + 1):
+            if not self._choca(vlan, slice_id, hosts):
+                return vlan
+        raise RuntimeError("No quedan VLAN suficientes en el rango configurado")
+
+    def _anotar(self, slice_id: str, vlan: int, hosts: frozenset | None) -> None:
+        self._reservas.setdefault(slice_id, []).append(vlan)
+        self._hosts[(slice_id, vlan)] = hosts if self.por_host else None
+
+    def reservar(self, slice_id: str, cantidad: int,
+                 hosts_por_enlace: list[frozenset | None] | None = None) -> list[int]:
+        """Reserva ``cantidad`` VLAN para un slice. ``hosts_por_enlace`` (solo
+        en modo por host): los servidores de cada enlace, en el mismo orden."""
         if slice_id in self._reservas:
             reservas = self._reservas[slice_id]
             if len(reservas) != cantidad:
                 raise ValueError("El slice ya tiene una cantidad distinta de VLAN reservadas")
             return list(reservas)
-
-        ocupadas = {vlan for valores in self._reservas.values() for vlan in valores}
-        libres = [vlan for vlan in range(self.inicio, self.fin + 1) if vlan not in ocupadas]
-        if len(libres) < cantidad:
-            raise RuntimeError("No quedan VLAN suficientes en el rango configurado")
-        self._reservas[slice_id] = libres[:cantidad]
-        return list(self._reservas[slice_id])
+        hosts_por_enlace = hosts_por_enlace or [None] * cantidad
+        nuevas: list[int] = []
+        try:
+            for hosts in hosts_por_enlace[:cantidad]:
+                vlan = self._primera_libre(slice_id, hosts)
+                self._anotar(slice_id, vlan, hosts)
+                nuevas.append(vlan)
+        except RuntimeError:
+            self.liberar(slice_id)                        # todo o nada
+            raise
+        return nuevas
 
     def liberar(self, slice_id: str) -> None:
-        self._reservas.pop(slice_id, None)
+        for vlan in self._reservas.pop(slice_id, []):
+            self._hosts.pop((slice_id, vlan), None)
         self._servicio.pop(slice_id, None)
 
     def reservar_servicio(self, slice_id: str) -> int:
@@ -71,19 +122,15 @@ class VLANAllocator:
                 return vlan
         raise RuntimeError("No quedan S-VLAN (QinQ) libres en el rango configurado")
 
-    def reservar_una(self, slice_id: str) -> int:
+    def reservar_una(self, slice_id: str, hosts: frozenset | None = None) -> int:
         """Reserva UNA VLAN adicional para un slice que ya tiene algunas (o
         ninguna) reservadas, sin tocar las que ya tenía -- a diferencia de
         ``reservar()``, que exige declarar de antemano la cantidad total y
         exacta. La usa la edición en vivo de un slice ya ACTIVO (13-nov):
         agregar un enlace nuevo no debe forzar a recalcular ni revalidar las
         VLAN de los enlaces que no cambiaron."""
-        ocupadas = {vlan for valores in self._reservas.values() for vlan in valores}
-        libres = [vlan for vlan in range(self.inicio, self.fin + 1) if vlan not in ocupadas]
-        if not libres:
-            raise RuntimeError("No quedan VLAN suficientes en el rango configurado")
-        nueva = libres[0]
-        self._reservas.setdefault(slice_id, []).append(nueva)
+        nueva = self._primera_libre(slice_id, hosts)
+        self._anotar(slice_id, nueva, hosts)
         return nueva
 
     def liberar_una(self, slice_id: str, vlan_id: int) -> None:
@@ -92,22 +139,63 @@ class VLANAllocator:
         enlace sin liberar las VLAN de los enlaces que se quedan)."""
         if slice_id in self._reservas:
             self._reservas[slice_id] = [v for v in self._reservas[slice_id] if v != vlan_id]
+            self._hosts.pop((slice_id, vlan_id), None)
 
     def restaurar(self, slice_id: str, vlans: list[int],
-                  vlan_servicio: int | None = None) -> None:
+                  vlan_servicio: int | None = None,
+                  hosts_por_vlan: dict[int, frozenset | None] | None = None) -> None:
         """Marca como ocupadas las VLAN de un slice ya desplegado (al reconstruir
-        el estado desde el almacenamiento persistente), incluida su S-VLAN."""
-        ocupadas = {v for k, valores in self._reservas.items() if k != slice_id for v in valores}
-        repetidas = ocupadas.intersection(vlans)
+        el estado desde el almacenamiento persistente), incluida su S-VLAN.
+        ``hosts_por_vlan`` (modo por host): dónde usa el slice cada VLAN."""
+        hosts_por_vlan = hosts_por_vlan or {}
+        repetidas = sorted({v for v in vlans
+                            if self._choca_con_otros(v, slice_id, hosts_por_vlan.get(v))})
         if repetidas:
-            raise RuntimeError(f"VLAN ya reservadas por otro slice: {sorted(repetidas)}")
+            raise RuntimeError(f"VLAN ya reservadas por otro slice: {repetidas}")
         if vlan_servicio is not None:
             dueno = next((k for k, v in self._servicio.items()
                           if v == vlan_servicio and k != slice_id), None)
             if dueno is not None:
                 raise RuntimeError(f"S-VLAN {vlan_servicio} ya reservada por el slice {dueno}")
             self._servicio[slice_id] = vlan_servicio
-        self._reservas[slice_id] = list(vlans)
+        self.liberar_vlans(slice_id)
+        for vlan in dict.fromkeys(vlans):                  # sin duplicados (bus), en orden
+            self._anotar(slice_id, vlan, hosts_por_vlan.get(vlan))
+
+    def liberar_vlans(self, slice_id: str) -> None:
+        """Suelta las VLAN de enlace de un slice, pero no su S-VLAN."""
+        for vlan in self._reservas.pop(slice_id, []):
+            self._hosts.pop((slice_id, vlan), None)
+
+    def _choca_con_otros(self, vlan: int, slice_id: str, hosts: frozenset | None) -> bool:
+        propias = self._reservas.pop(slice_id, None)       # se compara solo contra otros slices
+        try:
+            return self._choca(vlan, slice_id, hosts)
+        finally:
+            if propias is not None:
+                self._reservas[slice_id] = propias
+
+
+def hosts_de_enlace(slc: Slice, enlace) -> frozenset | None:
+    """Servidores de los dos extremos de un enlace, o None si alguno no está ubicado."""
+    nodos = {n.id: n for n in slc.nodos}
+    hosts = [nodos[i].host_id if i in nodos else None for i in (enlace.nodo_origen, enlace.nodo_destino)]
+    return None if None in hosts else frozenset(hosts)
+
+
+def hosts_por_vlan(slc: Slice) -> dict[int, frozenset | None]:
+    """Dónde usa el slice cada una de sus VLAN (para restaurar en modo por host).
+    En bus toda la VLAN del slice se trata como global (None)."""
+    out: dict[int, frozenset | None] = {}
+    for e in slc.enlaces:
+        if e.vlan_id is None:
+            continue
+        hs = None if slc.tipo_topologia == TipoTopologia.BUS else hosts_de_enlace(slc, e)
+        if e.vlan_id in out:
+            previo = out[e.vlan_id]
+            hs = None if previo is None or hs is None else previo | hs
+        out[e.vlan_id] = hs
+    return out
 
 
 def asignar_redes(slc: Slice, allocator: VLANAllocator) -> dict[str, str]:
@@ -134,7 +222,8 @@ def asignar_redes(slc: Slice, allocator: VLANAllocator) -> dict[str, str]:
             redes[enlace.id] = nombre_red
         return redes
 
-    vlans = allocator.reservar(slc.id, len(slc.enlaces))
+    vlans = allocator.reservar(slc.id, len(slc.enlaces),
+                               [hosts_de_enlace(slc, e) for e in slc.enlaces])
     for i, (enlace, vlan_id) in enumerate(zip(slc.enlaces, vlans)):
         nombre_red = f"br-{slc.id}-{i}-vlan{vlan_id}"
         enlace.nombre_red = nombre_red

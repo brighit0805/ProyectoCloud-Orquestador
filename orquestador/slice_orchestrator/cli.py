@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 from typing import Any
@@ -588,4 +589,7 @@ if __name__ == "__main__":
     for _flujo in (sys.stdout, sys.stderr):      # consola de Windows (cp1252): evitar UnicodeEncodeError
         if hasattr(_flujo, "reconfigure"):
             _flujo.reconfigure(encoding="utf-8", errors="replace")
+    # Archivos de log como la API; en la consola solo avisos, para no ensuciar la salida.
+    from .registro import configurar_logs
+    configurar_logs(nivel_consola=logging.WARNING)
     sys.exit(main())

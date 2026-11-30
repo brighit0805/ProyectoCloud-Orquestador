@@ -23,3 +23,7 @@ estado_*.db-wal
 estado_*.db-shm
 *.sqlite
 *.sqlite3
+
+# Logs del orquestador (registro.py)
+logs/
+*.log.*

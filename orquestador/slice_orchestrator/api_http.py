@@ -352,7 +352,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", default="0.0.0.0")
     args = p.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    from .registro import configurar_logs
+    carpeta = configurar_logs()
+    if carpeta:
+        print(f"Logs en {os.path.abspath(carpeta)} (orquestador.log y uno por módulo)")
     try:
         servidor = crear_servidor(args.driver, args.estado, args.usuarios, args.puerto, args.host)
     except ErrorAcceso as exc:
