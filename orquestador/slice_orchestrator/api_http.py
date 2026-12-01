@@ -20,6 +20,16 @@ Endpoints:
     GET  /trabajos                           sus trabajos (admin + ?todos=1 -> de todos)
     GET  /trabajos/<id>                      estado de un trabajo (pendiente, en_curso...)
     GET  /red/broadcast                      control de broadcast: VLANs por servidor (R5)
+    PUT  /slices/<id>/editar                 {operaciones: [...]} edita (en vivo si está ACTIVO)
+    GET  /flavors                            catálogo de flavors
+    GET  /imagenes                           catálogo de imágenes
+    POST /imagenes                           {nombre, origen} importa una imagen qcow2
+    DELETE /imagenes/<nombre>                quita una imagen importada
+    GET  /monitoreo?intervalo=2              uso REAL de CPU/RAM por host (y por VM, solo admin)
+    POST /reconciliar                        estado deseado vs real (admin: todos los slices)
+    DELETE /trabajos                         purga los trabajos terminados (admin + ?todos=1)
+    GET  /slices/<id>/plantilla              exporta el diseño como plantilla JSON
+    POST /plantillas                         {plantilla, nombre?} crea un borrador desde ella
 
 Con ``"asincrono": true`` en el cuerpo de POST /slices (y ``"desplegar": true``),
 el slice se crea como borrador y su despliegue se encola: responde 202 al
@@ -42,6 +52,7 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .control_acceso import (
@@ -236,6 +247,22 @@ class Handler(BaseHTTPRequestHandler):
                 trabajo = _svc.encolar_despliegue(sesion["usuario"], slice_id,
                                                   cuerpo.get("estrategia", "objetivo"))
                 self._enviar_json(202, trabajo)
+            elif ruta.startswith("/slices/") and ruta.endswith("/editar"):
+                self._editar(ruta)
+            elif ruta == "/plantillas":
+                sesion = self._sesion()
+                cuerpo = self._leer_json()
+                self._enviar_json(201, _svc.crear_desde_plantilla(
+                    sesion["usuario"], cuerpo.get("plantilla"), cuerpo.get("nombre")))
+            elif ruta == "/imagenes":
+                sesion = self._sesion()
+                cuerpo = self._leer_json()
+                self._enviar_json(201, _svc.importar_imagen(
+                    sesion["usuario"], str(cuerpo.get("nombre", "")), str(cuerpo.get("origen", ""))))
+            elif ruta == "/reconciliar":
+                sesion = self._sesion()
+                usuario = None if sesion["rol"] == "admin" else sesion["usuario"]
+                self._enviar_json(200, [_reporte_a_dict(r) for r in _svc.reconciliar(usuario)])
             elif ruta == "/mantenimiento/limpiar-residuos":
                 sesion = self._sesion()
                 exigir_rol(sesion, "admin")
@@ -257,6 +284,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._enviar_json(200, _svc.listar_todos_slices())
                 else:
                     self._enviar_json(200, _svc.listar_slices(sesion["usuario"]))
+            elif ruta.startswith("/slices/") and ruta.endswith("/plantilla"):
+                sesion = self._sesion()
+                slice_id = ruta[len("/slices/"):-len("/plantilla")]
+                usuario = sesion["usuario"]
+                if sesion["rol"] == "admin":
+                    usuario = _svc.ver_slice_admin(slice_id)["owner"]
+                self._enviar_json(200, _svc.exportar_plantilla(usuario, slice_id))
             elif ruta.startswith("/slices/"):
                 sesion = self._sesion()
                 slice_id = ruta[len("/slices/"):]
@@ -337,6 +371,25 @@ class Handler(BaseHTTPRequestHandler):
             elif ruta == "/catalogo":
                 self._sesion()
                 self._enviar_json(200, _svc.listar_topologias())
+            elif ruta == "/flavors":
+                self._sesion()
+                self._enviar_json(200, _svc.listar_flavors())
+            elif ruta == "/imagenes":
+                self._sesion()
+                self._enviar_json(200, _svc.listar_imagenes())
+            elif ruta == "/monitoreo":
+                sesion = self._sesion()
+                try:
+                    intervalo = float(qs.get("intervalo", ["2"])[0])
+                except ValueError:
+                    raise ErrorServicio("'intervalo' debe ser un número de segundos") from None
+                if not 0 < intervalo <= 30:
+                    raise ErrorServicio("'intervalo' debe estar entre 0 y 30 segundos")
+                datos = _svc.monitoreo_uso(intervalo)
+                if sesion["rol"] != "admin":     # un usuario no ve las VMs de los demás
+                    for h in datos["hosts"]:
+                        h.pop("vms", None)
+                self._enviar_json(200, datos)
             elif self._servir_estatico(ruta):
                 pass
             else:
@@ -370,11 +423,40 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(cuerpo)
         return True
 
+    def _editar(self, ruta: str) -> None:
+        sesion = self._sesion()
+        slice_id = ruta[len("/slices/"):-len("/editar")]
+        operaciones = self._leer_json().get("operaciones")
+        if sesion["rol"] == "admin":
+            # el admin puede editar cualquier slice: se edita en nombre del dueño
+            usuario = _svc.ver_slice_admin(slice_id)["owner"]
+        else:
+            usuario = sesion["usuario"]
+        self._enviar_json(200, _svc.editar_slice(usuario, slice_id, operaciones))
+
+    def do_PUT(self) -> None:  # noqa: N802
+        ruta = urlparse(self.path).path
+        try:
+            if ruta.startswith("/slices/") and ruta.endswith("/editar"):
+                self._editar(ruta)
+            else:
+                self._enviar_json(404, {"error": f"Ruta no encontrada: PUT {ruta}"})
+        except Exception as exc:  # noqa: BLE001
+            self._responder_error(exc)
+
     def do_DELETE(self) -> None:  # noqa: N802
         partes = urlparse(self.path)
         ruta, qs = partes.path, parse_qs(partes.query)
         try:
-            if ruta.startswith("/usuarios/"):
+            if ruta == "/trabajos":
+                sesion = self._sesion()
+                todos = sesion["rol"] == "admin" and qs.get("todos", ["0"])[0] == "1"
+                self._enviar_json(200, _svc.purgar_trabajos(sesion["usuario"], todos=todos))
+            elif ruta.startswith("/imagenes/"):
+                sesion = self._sesion()
+                self._enviar_json(200, _svc.eliminar_imagen(sesion["usuario"],
+                                                            unquote(ruta[len("/imagenes/"):])))
+            elif ruta.startswith("/usuarios/"):
                 sesion = self._sesion()
                 exigir_rol(sesion, "admin")
                 usuario = unquote(ruta[len("/usuarios/"):])
@@ -402,6 +484,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._enviar_json(404, {"error": f"Ruta no encontrada: DELETE {ruta}"})
         except Exception as exc:  # noqa: BLE001
             self._responder_error(exc)
+
+
+def _reporte_a_dict(r: Any) -> dict:
+    return {"slice_id": r.slice_id, "nombre": r.nombre, "coincide": r.coincide, "error": r.error,
+            "discrepancias": [{"nodo": d.nodo, "nombre_vm": d.nombre_vm, "host_id": d.host_id,
+                               "esperado": d.esperado, "real": d.real} for d in r.discrepancias]}
 
 
 def crear_servidor(driver_nombre: str = "linux", ruta_estado: str | None = None,

@@ -448,7 +448,8 @@ class TestServicio(unittest.TestCase):
         self.assertEqual(sum(h["vcpu_usados"] for h in ana["hosts"]), 6)     # el host muestra a todos
         self.assertEqual(self.svc.consumo_recursos("bob")["total_mio"]["vcpu"], 2)
         self.assertEqual({"host", "zona", "vcpu_usados", "vcpu_total", "ram_usada_mb",
-                          "ram_total_mb", "disco_usado_gb"}, set(ana["hosts"][0]))
+                          "ram_total_mb", "disco_usado_gb", "disco_total_gb", "nombre", "plataforma",
+                          "activo"}, set(ana["hosts"][0]))
 
 
 # ---------------------------------------------------------------------------

@@ -152,6 +152,22 @@ class ColaTrabajos:
             return [self._vista(self._trabajos[i]) for i in reversed(self._orden)
                     if usuario is None or self._trabajos[i].usuario == usuario]
 
+    def purgar(self, usuario: str | None = None) -> int:
+        """Borra del historial los trabajos TERMINADOS (completados o con
+        error) de ``usuario`` (None = de todos). Los pendientes y en curso no
+        se tocan. Devuelve cuántos se borraron."""
+        with self._lock:
+            borrar = [i for i in self._orden
+                      if self._trabajos[i].estado not in ACTIVOS
+                      and (usuario is None or self._trabajos[i].usuario == usuario)]
+            for i in borrar:
+                del self._trabajos[i]
+            self._orden = [i for i in self._orden if i in self._trabajos]
+        if borrar:
+            logger.info("[%s] purgó %d trabajo(s) terminados del historial",
+                        usuario or "admin", len(borrar))
+        return len(borrar)
+
     def esperar(self, trabajo_id: str, timeout: float | None = None) -> dict[str, Any]:
         """Bloquea hasta que el trabajo termine (para pruebas y para quien
         prefiera el comportamiento síncrono de antes)."""
