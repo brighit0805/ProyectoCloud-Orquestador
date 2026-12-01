@@ -386,7 +386,8 @@ def _configurar_ssh_si_corresponde(driver, slc: Slice, nodo, acceso_drv: dict | 
         puerto = _puerto_ssh_determinista(slc.id, nodo.id)
         try:
             ip_vm = driver.configurar_ssh_entrante(
-                host_uri, acceso_drv["red_libvirt"], acceso_drv["mac"], puerto)
+                host_uri, acceso_drv["red_libvirt"], acceso_drv["mac"], puerto,
+                intentos=20, espera_s=3.0)
         except Exception as exc:       # noqa: BLE001
             # No tumba el despliegue: la VM ya está activa y accesible por consola;
             # el SSH entrante es un extra. Se deja constancia en el log.
