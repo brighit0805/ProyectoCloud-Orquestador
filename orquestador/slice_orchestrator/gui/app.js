@@ -14,6 +14,7 @@
 const estado = {
   token: null, usuario: null, rol: null,
   catalogo: [], zonas: [], slices: [], verTodos: false,
+  flavors: [], imagenes: [],
   trabajos: [],
   filtroSlices: "", detalle: null, nodoDetalle: null,
 };
@@ -128,6 +129,18 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-refrescar-trabajos").addEventListener("click", cargarTrabajos);
   document.getElementById("btn-refrescar-red").addEventListener("click", cargarBroadcast);
 
+  // Mejoras para la demo del 7-dic
+  document.getElementById("det-editar").addEventListener("click", () => estado.detalle && abrirEdicion(estado.detalle));
+  configurarDialogoEdicion();
+  document.getElementById("btn-reconciliar").addEventListener("click", reconciliar);
+  document.getElementById("cerrar-reconciliar").addEventListener("click", () => document.getElementById("caja-reconciliar").classList.add("oculto"));
+  document.getElementById("btn-purgar-trabajos").addEventListener("click", purgarTrabajos);
+  document.getElementById("btn-medir").addEventListener("click", medirUso);
+  document.getElementById("toggle-en-vivo").addEventListener("change", e => (e.target.checked ? iniciarEnVivo() : detenerEnVivo()));
+  document.getElementById("form-imagen").addEventListener("submit", onImportarImagen);
+  document.getElementById("btn-refrescar-imagenes").addEventListener("click", cargarImagenes);
+  document.getElementById("cap-flavor").addEventListener("change", e => sugerirDesdeFlavor(e.target.value, "cap-imagen"));
+
   if (estado.token) mostrarApp();
 });
 
@@ -153,6 +166,7 @@ async function onLogin(ev) {
 
 function onSalir() {
   detenerSondeo();
+  detenerEnVivo();
   cerrarMenuUsuario();
   estado.token = null; estado.usuario = null; estado.rol = null;
   try { sessionStorage.removeItem("orq_sesion"); } catch (_) {}
@@ -174,12 +188,14 @@ async function mostrarApp() {
   document.body.classList.toggle("es-admin", estado.rol === "admin");
 
   try {
-    const [catalogo, zonas] = await Promise.all([api("GET", "/catalogo"), api("GET", "/zonas")]);
-    estado.catalogo = catalogo; estado.zonas = zonas;
+    const [catalogo, zonas, flavors, imagenes] = await Promise.all([
+      api("GET", "/catalogo"), api("GET", "/zonas"), api("GET", "/flavors"), api("GET", "/imagenes")]);
+    estado.catalogo = catalogo; estado.zonas = zonas; estado.flavors = flavors; estado.imagenes = imagenes;
   } catch (e) {
     if (/401|token|credencial/i.test(e.message)) { onSalir(); return; }
   }
   poblarCatalogoYZonas();
+  poblarFlavorsEImagenes();
   activarTab("slices");
   cargarSlices();
   cargarRecursos();
@@ -211,7 +227,9 @@ const TITULOS = {
   detalle: ["Detalle del slice", "Topología del slice: en qué servidor quedó cada VM y la VLAN de cada enlace"],
   disenar: ["Diseñar slice", "Arma la topología, elige capacidad y acceso a Internet, y créalo"],
   trabajos: ["Trabajos", "Cola de despliegues y eliminaciones (multiusuario)"],
-  recursos: ["Recursos", "Consumo de los servidores del clúster y de tus slices"],
+  recursos: ["Recursos", "Servidores por zona de disponibilidad, lo asignado en cada uno y tu consumo"],
+  monitoreo: ["Monitoreo", "Uso real de CPU y RAM de los servidores y sus VMs, en vivo"],
+  imagenes: ["Imágenes", "Catálogo de imágenes para las VMs: importar y quitar"],
   red: ["Red", "Control de broadcast por servidor (R5)"],
   permisos: ["Roles y permisos", "Qué puede hacer un usuario y qué puede hacer un administrador"],
   usuarios: ["Usuarios", "Administración de cuentas y mantenimiento del clúster (solo administrador)"],
@@ -231,6 +249,9 @@ function activarTab(nombre) {
   if (nombre === "slices") cargarSlices();
   if (nombre === "trabajos") cargarTrabajos();
   if (nombre === "recursos") cargarRecursos();
+  if (nombre === "monitoreo") medirUso();
+  else detenerEnVivo();
+  if (nombre === "imagenes") cargarImagenes();
   if (nombre === "red") cargarBroadcast();
   if (nombre === "permisos") cargarPermisos();
   if (nombre === "usuarios") cargarUsuarios();
@@ -467,24 +488,67 @@ function poblarSelectoresDeNodoYContador() { poblarSelectoresDeNodo(); }
 function agregarCapacidad() {
   const nodo = document.getElementById("cap-nodo").value;
   if (!nodo) return;
-  const vcpu = document.getElementById("cap-vcpu").value, ram_mb = document.getElementById("cap-ram").value, disco_gb = document.getElementById("cap-disco").value;
-  if (!vcpu && !ram_mb && !disco_gb) return;
+  const valores = leerCapacidad("cap");
+  if (!Object.keys(valores).length) return;
   diseno.capacidad = diseno.capacidad.filter(c => c.nodo !== nodo);
-  diseno.capacidad.push({ nodo, vcpu, ram_mb, disco_gb });
-  document.getElementById("cap-vcpu").value = ""; document.getElementById("cap-ram").value = ""; document.getElementById("cap-disco").value = "";
+  diseno.capacidad.push({ nodo, ...valores });
+  limpiarCapacidad("cap");
   renderCapacidad();
+}
+
+// Lee la fila de capacidad con prefijo "cap" (diseñador) o "ed-cap" (editar).
+function leerCapacidad(prefijo) {
+  const v = {};
+  const val = id => document.getElementById(`${prefijo}-${id}`).value;
+  if (val("flavor")) v.flavor = val("flavor");
+  if (val("imagen")) v.imagen = val("imagen");
+  if (val("vcpu")) v.vcpu = parseInt(val("vcpu"), 10);
+  if (val("ram")) v.ram_mb = parseInt(val("ram"), 10);
+  if (val("disco")) v.disco_gb = parseFloat(val("disco"));
+  return v;
+}
+function limpiarCapacidad(prefijo) {
+  for (const id of ["flavor", "imagen", "vcpu", "ram", "disco"]) document.getElementById(`${prefijo}-${id}`).value = "";
+}
+function textoCapacidad(c) {
+  const partes = [];
+  if (c.flavor) partes.push(`flavor ${c.flavor}`);
+  if (c.imagen) partes.push(c.imagen);
+  if (c.vcpu) partes.push(`${c.vcpu} vCPU`);
+  if (c.ram_mb) partes.push(`${c.ram_mb} MB RAM`);
+  if (c.disco_gb) partes.push(`${c.disco_gb} GB disco`);
+  return partes.join(", ");
+}
+
+function poblarFlavorsEImagenes() {
+  const flavors = estado.flavors.map(f => [f.nombre, `${f.nombre} — ${f.vcpu} vCPU, ${f.ram_mb} MB, ${f.disco_gb} GB`]);
+  const imagenes = estado.imagenes.map(i => [i.nombre, i.nombre]);
+  const llenar = (id, opciones, vacio) => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    const actual = sel.value;
+    sel.innerHTML = "";
+    sel.appendChild(new Option(vacio, ""));
+    for (const [valor, texto] of opciones) sel.appendChild(new Option(texto, valor));
+    if ([...sel.options].some(o => o.value === actual)) sel.value = actual;
+  };
+  for (const id of ["cap-flavor", "ed-flavor", "ed-cap-flavor"]) llenar(id, flavors, id === "ed-flavor" ? "por defecto" : "— sin cambio —");
+  for (const id of ["cap-imagen", "ed-imagen", "ed-cap-imagen"]) llenar(id, imagenes, id === "ed-imagen" ? "la del flavor" : "— la del flavor —");
+}
+
+// Al elegir un flavor, propone su imagen (se puede cambiar después).
+function sugerirDesdeFlavor(nombre, idImagen) {
+  const f = estado.flavors.find(x => x.nombre === nombre);
+  const sel = document.getElementById(idImagen);
+  if (f && f.imagen && [...sel.options].some(o => o.value === f.imagen)) sel.value = f.imagen;
 }
 function renderCapacidad() {
   const cont = document.getElementById("d-lista-capacidad");
   cont.innerHTML = "";
   diseno.capacidad.forEach((c, i) => {
-    const partes = [];
-    if (c.vcpu) partes.push(`${c.vcpu} vCPU`);
-    if (c.ram_mb) partes.push(`${c.ram_mb} MB RAM`);
-    if (c.disco_gb) partes.push(`${c.disco_gb} GB disco`);
     const fila = document.createElement("div");
     fila.className = "fila-chip";
-    fila.innerHTML = `<span><b>${c.nodo}</b>: ${partes.join(", ")}</span>`;
+    fila.innerHTML = `<span><b>${esc(c.nodo)}</b>: ${esc(textoCapacidad(c))}</span>`;
     const btn = document.createElement("button");
     btn.className = "secundario chico"; btn.textContent = "Quitar";
     btn.addEventListener("click", () => { diseno.capacidad.splice(i, 1); renderCapacidad(); });
@@ -683,12 +747,8 @@ async function onCrearSlice() {
     const enlaces_extra = [...diseno.enlacesExtra].map(k => k.split("|"));
     const enlaces_quitados = [...diseno.enlacesQuitados].map(k => k.split("|"));
     const capacidad = {};
-    for (const c of diseno.capacidad) {
-      const v = {};
-      if (c.vcpu) v.vcpu = parseInt(c.vcpu, 10);
-      if (c.ram_mb) v.ram_mb = parseInt(c.ram_mb, 10);
-      if (c.disco_gb) v.disco_gb = parseFloat(c.disco_gb);
-      if (Object.keys(v).length) capacidad[c.nodo] = v;
+    for (const { nodo, ...v } of diseno.capacidad) {
+      if (Object.keys(v).length) capacidad[nodo] = v;
     }
 
     const spec = {
@@ -858,6 +918,9 @@ function renderTablaSlices() {
     };
     boton("ojo", "Ver topología", () => verSlice(s.id));
     if (["borrador", "error"].includes(estadoSl)) boton("play", "Desplegar", () => desplegarSlice(s.id, s.nombre), "principal");
+    if (ESTADOS_EDITABLES.includes(estadoSl)) boton("lapiz", "Editar", async () => {
+      try { abrirEdicion(await api("GET", "/slices/" + s.id)); } catch (e) { alert(e.message); }
+    });
     boton("basura", "Eliminar", () => eliminarSlice(s.id, s.nombre), "peligro");
     tbody.appendChild(tr);
   }
@@ -901,6 +964,7 @@ function renderDetalle(s) {
   if (estado.rol === "admin" && s.owner) pills.push(`<span class="chip">propietario: ${esc(s.owner)}</span>`);
   document.getElementById("det-pills").innerHTML = pills.join("");
   document.getElementById("det-desplegar").classList.toggle("oculto", !["borrador", "error"].includes(String(s.estado).toLowerCase()));
+  document.getElementById("det-editar").classList.toggle("oculto", !ESTADOS_EDITABLES.includes(String(s.estado).toLowerCase()));
 
   const leyenda = document.getElementById("det-leyenda");
   leyenda.innerHTML = hosts.length ? hosts.map(h =>
@@ -1040,14 +1104,23 @@ function renderInfoNodo(s) {
       <dt>Imagen</dt><dd>${esc(n.imagen || "-")}</dd>
       <dt>Internet</dt><dd>${n.acceso_internet ? "sí" : "no"}</dd>
       ${n.ip_acceso ? `<dt>IP acceso</dt><dd>${esc(n.ip_acceso)}</dd>` : ""}
-      ${n.puerto_ssh ? `<dt>SSH</dt><dd>puerto ${esc(n.puerto_ssh)}</dd>` : ""}
+      ${n.puerto_ssh ? `<dt>Puerto SSH</dt><dd>${esc(n.puerto_ssh)}</dd>` : ""}
     </dl>
+    ${n.ssh ? `<h4>Acceso SSH</h4>
+    <div class="caja-ssh"><code id="txt-ssh">${esc(n.ssh)}</code>
+      <button type="button" class="btn-icono" id="btn-copiar-ssh" title="Copiar comando" aria-label="Copiar comando SSH">${ICONO("copiar")}</button></div>
+    ${n.puerto_ssh ? `<p class="campo-ayuda">La IP del worker es de la red de gestión: <span class="mono">-J</span> salta por el headnode, que es el único punto de entrada.</p>` : ""}` : ""}
     ${itfs ? `<h4>Interfaces</h4><ul>${itfs}</ul>` : ""}
     ${vecinos ? `<h4>Conectada con</h4><ul>${vecinos}</ul>` : ""}
     <button type="button" class="primario ancho" id="btn-consola" ${activo ? "" : "disabled"}
       title="${activo ? "Emitir un token de un solo uso para la consola" : "Solo para slices activos"}">${ICONO("consola")} Abrir consola</button>
     <div id="caja-consola"></div>`;
   document.getElementById("btn-consola").addEventListener("click", () => pedirConsola(s.id, n.clave));
+  const copiar = document.getElementById("btn-copiar-ssh");
+  if (copiar) copiar.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(n.ssh); copiar.title = "¡Copiado!"; copiar.classList.add("copiado"); }
+    catch (_) { window.getSelection().selectAllChildren(document.getElementById("txt-ssh")); }
+  });
 }
 
 async function pedirConsola(sliceId, clave) {
@@ -1091,12 +1164,18 @@ async function eliminarSlice(id, nombre) {
 // ------------------------------------------------------------------
 // Recursos: tarjetas de resumen y barras por servidor
 // ------------------------------------------------------------------
-function medidor(rotulo, usado, total, unidad) {
-  const pct = total ? Math.min(100, Math.round((usado / total) * 100)) : 0;
-  const clase = pct >= 90 ? " lleno" : pct >= 70 ? " alto" : "";
-  return `<div class="medidor"><div class="rotulo"><span>${esc(rotulo)}</span><span>${esc(usado)} / ${esc(total)} ${unidad} (${pct}%)</span></div>
-    <div class="pista"><div class="relleno${clase}" style="width:${pct}%"></div></div></div>`;
+// Verde < 70 %, amarillo 70–90 %, rojo > 90 % (lo pidió el profesor para la demo con stress-ng).
+function claseCarga(pct) { return pct > 90 ? " lleno" : pct >= 70 ? " alto" : ""; }
+
+// Barra compacta para celdas de tabla. Con total=null, "usado" ya es un porcentaje.
+function barraCelda(usado, total, texto) {
+  const pct = total === null ? Math.round(usado) : total ? Math.round((usado / total) * 100) : 0;
+  const ancho = Math.max(0, Math.min(100, pct));
+  return `<div class="barra-celda" title="${pct}%"><div class="pista"><div class="relleno${claseCarga(pct)}" style="width:${ancho}%"></div></div>
+    <span>${esc(texto)} <b>${pct}%</b></span></div>`;
 }
+
+const fmtNum = x => (Number.isInteger(x) ? String(x) : Number(x).toFixed(1));
 
 async function cargarRecursos() {
   try {
@@ -1106,18 +1185,27 @@ async function cargarRecursos() {
       ["slices", r.mis_slices.length, "slices activos tuyos"],
       ["disenar", suma(r.mis_slices, "nodos"), "VMs desplegadas tuyas"],
       ["recursos", `${suma(r.hosts, "vcpu_usados")} / ${suma(r.hosts, "vcpu_total")}`, "vCPU en uso en el clúster"],
-      ["red", r.hosts.length, "servidores disponibles"],
+      ["red", `${r.hosts.filter(h => h.activo !== false).length} / ${r.hosts.length}`, "servidores activos"],
     ];
     document.getElementById("resumen-recursos").innerHTML = tarjetas.map(([ico, valor, etiqueta]) =>
       `<div class="resumen"><div class="icono-res">${ICONO(ico)}</div><div><div class="valor">${esc(valor)}</div>
        <div class="etiqueta">${esc(etiqueta)}</div></div></div>`).join("");
-    document.getElementById("barras-hosts").innerHTML = r.hosts.length ? r.hosts.map(h => `
-      <div class="barra-host">
-        <div class="nombre">${esc(h.host)}<small>${esc(h.zona || "")} · disco usado ${esc(h.disco_usado_gb)} GB</small></div>
-        ${medidor("vCPU", h.vcpu_usados, h.vcpu_total, "")}
-        ${medidor("RAM", h.ram_usada_mb, h.ram_total_mb, "MB")}
-        <div></div>
-      </div>`).join("") : `<p class="vacio">No se detectaron servidores.</p>`;
+    const hosts = [...r.hosts].sort((a, b) => String(a.zona).localeCompare(String(b.zona)) || String(a.host).localeCompare(String(b.host)));
+    document.getElementById("hosts-vacio").classList.toggle("oculto", hosts.length > 0);
+    document.querySelector("#tabla-hosts tbody").innerHTML = hosts.map(h => {
+      const activo = h.activo !== false;
+      const plataforma = h.plataforma === "openstack" ? "OpenStack" : "Linux";
+      const disco = h.disco_total_gb ? barraCelda(h.disco_usado_gb, h.disco_total_gb, `${fmtNum(h.disco_usado_gb)} / ${fmtNum(h.disco_total_gb)} GB`)
+                                     : `<span class="tenue">${esc(fmtNum(h.disco_usado_gb))} GB asignados</span>`;
+      return `<tr class="${activo ? "" : "fila-caida"}">
+        <td><span class="chip">${esc(h.zona || "-")}</span></td>
+        <td class="mono"><b>${esc(h.host)}</b></td>
+        <td><span class="chip-plataforma plat-${esc(h.plataforma || "linux")}">${plataforma}</span></td>
+        <td><span class="estado-pill ${activo ? "estado-activo" : "estado-error"}">${activo ? "activo" : "caído"}</span></td>
+        <td>${barraCelda(h.vcpu_usados, h.vcpu_total, `${h.vcpu_usados} / ${h.vcpu_total}`)}</td>
+        <td>${barraCelda(h.ram_usada_mb, h.ram_total_mb, `${fmtNum(h.ram_usada_mb / 1024)} / ${fmtNum(h.ram_total_mb / 1024)} GB`)}</td>
+        <td>${disco}</td></tr>`;
+    }).join("");
     document.querySelector("#tabla-mis-slices tbody").innerHTML = r.mis_slices.map(s => `<tr><td>${esc(s.nombre)}</td><td>${esc(s.nodos)}</td>
       <td>${esc(s.vcpu)}</td><td>${esc(s.ram_mb)}</td><td>${esc(s.disco_gb)}</td></tr>`).join("");
     document.getElementById("recursos-total").textContent =
@@ -1287,6 +1375,346 @@ async function eliminarUsuario(usuario) {
   } catch (e) {
     alert(e.message);
   }
+}
+
+// ------------------------------------------------------------------
+// Trabajos: limpiar el historial de los terminados
+// ------------------------------------------------------------------
+async function purgarTrabajos() {
+  const todos = estado.rol === "admin" && estado.verTodos;
+  if (!confirm(`¿Borrar del historial los trabajos terminados${todos ? " de todos los usuarios" : ""}? Los pendientes y en curso no se tocan.`)) return;
+  try {
+    const r = await api("DELETE", todos ? "/trabajos?todos=1" : "/trabajos");
+    await cargarTrabajos();
+    alert(`Se borraron ${r.purgados} trabajo(s) del historial.`);
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+// ------------------------------------------------------------------
+// Slices: estado deseado vs. real (reconciliador)
+// ------------------------------------------------------------------
+async function reconciliar() {
+  const caja = document.getElementById("caja-reconciliar");
+  const res = document.getElementById("reconciliar-resultado");
+  caja.classList.remove("oculto");
+  res.innerHTML = `<p class="tenue">Consultando la infraestructura…</p>`;
+  try {
+    const reportes = await api("POST", "/reconciliar", {});
+    if (!reportes.length) { res.innerHTML = `<p class="vacio">No hay slices activos que verificar.</p>`; return; }
+    res.innerHTML = `<ul class="lista-reconciliar">${reportes.map(r => {
+      if (r.error) return `<li class="rc-error"><b>${esc(r.nombre)}</b> (${esc(r.slice_id)}): ${esc(r.error)}</li>`;
+      if (r.coincide) return `<li class="rc-ok"><b>${esc(r.nombre)}</b> (${esc(r.slice_id)}): coincide con el estado real</li>`;
+      const det = r.discrepancias.map(d => `<li>${esc(d.nodo)} (${esc(d.nombre_vm)}, ${esc(d.host_id)}): se esperaba <b>${esc(d.esperado)}</b>, el driver reporta <b>${esc(d.real)}</b></li>`).join("");
+      return `<li class="rc-mal"><b>${esc(r.nombre)}</b> (${esc(r.slice_id)}): ${r.discrepancias.length} discrepancia(s)<ul>${det}</ul></li>`;
+    }).join("")}</ul>`;
+  } catch (e) {
+    res.innerHTML = `<p class="mensaje error">${esc(e.message)}</p>`;
+  }
+}
+
+// ------------------------------------------------------------------
+// Monitoreo: uso real por SSH, con refresco automático
+// ------------------------------------------------------------------
+let enVivoTimer = null, midiendo = false;
+
+function iniciarEnVivo() {
+  detenerEnVivo(false);
+  const ciclo = async () => {
+    if (!estado.token) return;
+    if (!document.hidden) await medirUso();
+    enVivoTimer = setTimeout(ciclo, 5000);
+  };
+  ciclo();
+}
+function detenerEnVivo(desmarcar = true) {
+  clearTimeout(enVivoTimer); enVivoTimer = null;
+  if (desmarcar) { const t = document.getElementById("toggle-en-vivo"); if (t) t.checked = false; }
+}
+
+async function medirUso() {
+  if (midiendo || !estado.token) return;
+  midiendo = true;
+  const aviso = document.getElementById("monitoreo-estado");
+  const btn = document.getElementById("btn-medir");
+  btn.disabled = true;
+  try {
+    const r = await api("GET", "/monitoreo?intervalo=2");
+    const hora = new Date().toLocaleTimeString();
+    aviso.className = "campo-ayuda";
+    aviso.innerHTML = `Uso <b>real</b> medido por SSH durante ${esc(r.intervalo_s)} s · última medición ${esc(hora)}.`;
+    document.querySelector("#tabla-monitoreo tbody").innerHTML = r.hosts.map(h => {
+      if (h.error) return `<tr class="fila-caida"><td class="mono"><b>${esc(h.host)}</b></td><td>${esc(h.zona)}</td>
+        <td colspan="4"><span class="estado-pill estado-error">sin respuesta</span> <span class="tenue">${esc(h.error)}</span></td></tr>`;
+      return `<tr><td class="mono"><b>${esc(h.host)}</b></td><td>${esc(h.zona)}</td>
+        <td>${barraCelda(h.cpu_pct, null, "")}</td>
+        <td>${barraCelda(h.ram_usada_mb, h.ram_fisica_mb, `${fmtNum(h.ram_usada_mb / 1024)} / ${fmtNum(h.ram_fisica_mb / 1024)} GB`)}</td>
+        <td>${esc(h.vcpu_asignadas)} / ${esc(h.vcpu_total)}</td><td>${h.vms ? esc(h.vms.length) : "-"}</td></tr>`;
+    }).join("");
+    const vms = r.hosts.flatMap(h => (h.vms || []).map(v => ({ ...v, host: h.host })));
+    document.getElementById("monitoreo-vms-vacio").classList.toggle("oculto", vms.length > 0);
+    document.querySelector("#tabla-monitoreo-vms tbody").innerHTML = vms
+      .sort((a, b) => b.cpu_pct - a.cpu_pct)
+      .map(v => `<tr><td class="mono">${esc(v.host)}</td><td class="mono"><b>${esc(v.vm)}</b></td><td>${esc(v.vcpu)}</td>
+        <td>${barraCelda(v.cpu_pct, null, "")}</td>
+        <td>${barraCelda(v.ram_usada_mb, v.ram_asignada_mb, `${fmtNum(v.ram_usada_mb)} / ${fmtNum(v.ram_asignada_mb)} MB`)}</td></tr>`).join("");
+  } catch (e) {
+    if (/401|token/i.test(e.message)) { onSalir(); return; }
+    aviso.className = "mensaje error";
+    aviso.textContent = e.message;
+    detenerEnVivo();
+  } finally {
+    midiendo = false; btn.disabled = false;
+  }
+}
+
+// ------------------------------------------------------------------
+// Imágenes: catálogo, importar y quitar
+// ------------------------------------------------------------------
+function fmtBytes(b) {
+  if (!b) return "-";
+  const u = ["B", "KB", "MB", "GB"]; let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+
+async function cargarImagenes() {
+  try {
+    estado.imagenes = await api("GET", "/imagenes");
+    poblarFlavorsEImagenes();
+    const tbody = document.querySelector("#tabla-imagenes tbody");
+    tbody.innerHTML = "";
+    for (const i of estado.imagenes) {
+      const base = i.origen === "catalogo";
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td class="mono"><b>${esc(i.nombre)}</b></td>
+        <td>${base ? '<span class="chip">catálogo base</span>' : `<span class="mono tenue">${esc(i.origen)}</span>`}</td>
+        <td>${esc(fmtBytes(i.tamano_bytes))}</td><td>${esc(i.importada_por || "-")}</td>
+        <td>${i.subida_a_plataforma ? "sí" : base ? "-" : "no (solo registro)"}</td><td class="acciones"></td>`;
+      if (!base) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn-accion peligro"; b.title = "Quitar imagen";
+        b.setAttribute("aria-label", `Quitar imagen ${i.nombre}`);
+        b.innerHTML = ICONO("basura");
+        b.addEventListener("click", () => eliminarImagen(i.nombre));
+        tr.querySelector(".acciones").appendChild(b);
+      }
+      tbody.appendChild(tr);
+    }
+  } catch (e) {
+    if (/401|token/i.test(e.message)) onSalir();
+  }
+}
+
+async function onImportarImagen(ev) {
+  ev.preventDefault();
+  const msg = document.getElementById("img-mensaje");
+  const nombre = document.getElementById("img-nombre").value.trim();
+  const origen = document.getElementById("img-origen").value.trim();
+  if (!nombre || !origen) { msg.textContent = "Escribe el nombre y la ruta del archivo en el servidor."; msg.className = "mensaje error"; return; }
+  msg.textContent = "Validando la imagen…"; msg.className = "mensaje";
+  try {
+    const r = await api("POST", "/imagenes", { nombre, origen });
+    msg.textContent = `Imagen "${r.nombre}" importada (${fmtBytes(r.tamano_bytes)}, SHA-256 ${r.sha256.slice(0, 12)}…).`;
+    msg.className = "mensaje ok";
+    document.getElementById("img-nombre").value = ""; document.getElementById("img-origen").value = "";
+    cargarImagenes();
+  } catch (e) {
+    msg.textContent = e.message; msg.className = "mensaje error";
+  }
+}
+
+async function eliminarImagen(nombre) {
+  if (!confirm(`¿Quitar la imagen "${nombre}" del catálogo? Con OpenStack también se borra de Glance.`)) return;
+  try {
+    await api("DELETE", "/imagenes/" + encodeURIComponent(nombre));
+    cargarImagenes();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+// ------------------------------------------------------------------
+// Editar un slice: se arma una lista de operaciones y se aplican juntas
+// (todo o nada). En un slice ACTIVO se aplican en vivo: solo se crea o
+// borra lo que cambió, sin tocar las VMs que siguen igual.
+// ------------------------------------------------------------------
+const ESTADOS_EDITABLES = ["borrador", "error", "activo"];
+const edicion = { slice: null, ops: [] };
+
+function numeroVm(clave) { const m = /vm(\d+)$/.exec(clave); return m ? parseInt(m[1], 10) : 0; }
+
+// Claves de las VMs tal como quedarían tras aplicar las operaciones pendientes.
+function clavesEditadas() {
+  const claves = edicion.slice.nodos.map(n => n.clave);
+  let siguiente = Math.max(0, ...claves.map(numeroVm));
+  for (const op of edicion.ops) {
+    if (op.op === "agregar_nodo") claves.push(op._clave || `vm${++siguiente}`);
+    if (op.op === "eliminar_nodo") claves.splice(claves.indexOf(op.nodo), 1);
+  }
+  return claves;
+}
+function enlacesEditados() {
+  const pares = edicion.slice.enlaces.map(e => [e.a, e.b]);
+  for (const op of edicion.ops) {
+    if (op.op === "agregar_enlace") pares.push([op.a, op.b]);
+    if (op.op === "quitar_enlace") {
+      const i = pares.findIndex(([a, b]) => (a === op.a && b === op.b) || (a === op.b && b === op.a));
+      if (i >= 0) pares.splice(i, 1);
+    }
+    if (op.op === "eliminar_nodo") for (let i = pares.length - 1; i >= 0; i--) if (pares[i].includes(op.nodo)) pares.splice(i, 1);
+  }
+  return pares;
+}
+
+function abrirEdicion(s) {
+  edicion.slice = s; edicion.ops = [];
+  const activo = String(s.estado).toLowerCase() === "activo";
+  document.getElementById("ed-nombre").textContent = s.nombre;
+  document.getElementById("ed-ayuda").textContent = activo
+    ? "El slice está desplegado: los cambios se aplican en vivo. Solo se crean o borran las VMs y enlaces que cambien; el resto sigue corriendo."
+    : "El slice no está desplegado: los cambios se guardan en el diseño y se aplican al desplegarlo.";
+  // En vivo solo se agregan/quitan VMs y enlaces: cambiar la capacidad o el
+  // acceso a Internet de una VM ya creada no se aplica sobre la infraestructura.
+  document.getElementById("ed-fila-capacidad").classList.toggle("oculto", activo);
+  document.getElementById("ed-internet-si").classList.toggle("oculto", activo);
+  document.getElementById("ed-internet-no").classList.toggle("oculto", activo);
+  document.getElementById("ed-mensaje").className = "mensaje oculto";
+  poblarFlavorsEImagenes();
+  renderEdicion();
+  document.getElementById("dlg-editar").showModal();
+}
+
+function renderEdicion() {
+  const claves = clavesEditadas();
+  const llenar = (id, opciones) => {
+    const sel = document.getElementById(id), actual = sel.value;
+    sel.innerHTML = "";
+    for (const [v, t] of opciones) sel.appendChild(new Option(t, v));
+    if ([...sel.options].some(o => o.value === actual)) sel.value = actual;
+  };
+  const vms = claves.map(c => [c, c]);
+  llenar("ed-conectar", [["", "sin enlace"], ...vms]);
+  llenar("ed-enl-a", vms); llenar("ed-enl-b", vms); llenar("ed-nodo", vms);
+  llenar("ed-enl-quitar", enlacesEditados().map(([a, b]) => [`${a}|${b}`, `${a} — ${b}`]));
+  const lista = document.getElementById("ed-lista");
+  lista.innerHTML = "";
+  edicion.ops.forEach((op, i) => {
+    const li = document.createElement("li");
+    li.innerHTML = `<span>${esc(describirOp(op))}</span>`;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "btn-icono"; b.title = "Quitar este cambio"; b.innerHTML = ICONO("cerrar");
+    b.addEventListener("click", () => {
+      // Quitar un "agregar VM" arrastra los cambios que usaban esa VM nueva.
+      const quitado = edicion.ops[i];
+      edicion.ops.splice(i, 1);
+      if (quitado.op === "agregar_nodo") edicion.ops = edicion.ops.filter(o => ![o.a, o.b, o.nodo].includes(quitado._clave));
+      renumerarNuevas(); renderEdicion();
+    });
+    li.appendChild(b); lista.appendChild(li);
+  });
+  if (!edicion.ops.length) lista.innerHTML = `<li class="tenue">Todavía no hay cambios.</li>`;
+  document.getElementById("ed-contador").textContent = edicion.ops.length ? `(${edicion.ops.length})` : "";
+  document.getElementById("ed-aplicar").disabled = !edicion.ops.length;
+}
+
+// Las VMs nuevas reciben la siguiente clave libre (vmN) en el orden en que se agregan.
+function renumerarNuevas() {
+  let siguiente = Math.max(0, ...edicion.slice.nodos.map(n => numeroVm(n.clave)));
+  const cambio = {};
+  for (const op of edicion.ops) if (op.op === "agregar_nodo") { const nueva = `vm${++siguiente}`; cambio[op._clave] = nueva; op._clave = nueva; }
+  for (const op of edicion.ops) for (const k of ["a", "b", "nodo"]) if (op[k] in cambio) op[k] = cambio[op[k]];
+}
+
+function describirOp(op) {
+  switch (op.op) {
+    case "agregar_nodo": {
+      const extra = [op.flavor && `flavor ${op.flavor}`, op.capacidad && op.capacidad.imagen, op.acceso_internet && "con Internet"].filter(Boolean);
+      return `Agregar VM ${op._clave}${extra.length ? " (" + extra.join(", ") + ")" : ""}`;
+    }
+    case "agregar_enlace": return `Agregar enlace ${op.a} — ${op.b}`;
+    case "quitar_enlace": return `Quitar enlace ${op.a} — ${op.b}`;
+    case "eliminar_nodo": return `Eliminar VM ${op.nodo}`;
+    case "acceso_internet": return `${op.valor ? "Dar" : "Quitar"} Internet a ${op.nodo}`;
+    case "capacidad": return `Capacidad de ${op.nodo}: ${textoCapacidad(op)}`;
+    default: return op.op;
+  }
+}
+
+function configurarDialogoEdicion() {
+  const dlg = document.getElementById("dlg-editar");
+  const msg = document.getElementById("ed-mensaje");
+  const avisar = t => { msg.textContent = t; msg.className = "mensaje error"; };
+  const agregar = op => { edicion.ops.push(op); msg.className = "mensaje oculto"; renderEdicion(); };
+  for (const id of ["ed-cerrar", "ed-cancelar"]) document.getElementById(id).addEventListener("click", () => dlg.close());
+  document.getElementById("ed-flavor").addEventListener("change", e => sugerirDesdeFlavor(e.target.value, "ed-imagen"));
+  document.getElementById("ed-cap-flavor").addEventListener("change", e => sugerirDesdeFlavor(e.target.value, "ed-cap-imagen"));
+
+  document.getElementById("ed-agregar-nodo").addEventListener("click", () => {
+    const flavor = document.getElementById("ed-flavor").value;
+    const imagen = document.getElementById("ed-imagen").value;
+    const conectar = document.getElementById("ed-conectar").value;
+    const op = { op: "agregar_nodo", _clave: "nueva" };
+    if (flavor) op.flavor = flavor;
+    if (imagen) op.capacidad = { imagen };
+    if (document.getElementById("ed-internet").checked) op.acceso_internet = true;
+    edicion.ops.push(op); renumerarNuevas();
+    if (conectar) edicion.ops.push({ op: "agregar_enlace", a: conectar, b: op._clave });
+    document.getElementById("ed-internet").checked = false;
+    msg.className = "mensaje oculto"; renderEdicion();
+  });
+  document.getElementById("ed-agregar-enlace").addEventListener("click", () => {
+    const a = document.getElementById("ed-enl-a").value, b = document.getElementById("ed-enl-b").value;
+    if (!a || !b || a === b) return avisar("Elige dos VMs distintas para el enlace.");
+    if (enlacesEditados().some(([x, y]) => (x === a && y === b) || (x === b && y === a))) return avisar(`Ya existe un enlace ${a} — ${b}.`);
+    agregar({ op: "agregar_enlace", a, b });
+  });
+  document.getElementById("ed-quitar-enlace").addEventListener("click", () => {
+    const v = document.getElementById("ed-enl-quitar").value;
+    if (!v) return;
+    const [a, b] = v.split("|");
+    agregar({ op: "quitar_enlace", a, b });
+  });
+  document.getElementById("ed-eliminar-nodo").addEventListener("click", () => {
+    const nodo = document.getElementById("ed-nodo").value;
+    if (!nodo) return;
+    if (clavesEditadas().length <= 2) return avisar("Un slice necesita al menos 2 VMs.");
+    agregar({ op: "eliminar_nodo", nodo });
+  });
+  for (const [id, valor] of [["ed-internet-si", true], ["ed-internet-no", false]]) {
+    document.getElementById(id).addEventListener("click", () => {
+      const nodo = document.getElementById("ed-nodo").value;
+      if (nodo) agregar({ op: "acceso_internet", nodo, valor });
+    });
+  }
+  document.getElementById("ed-capacidad").addEventListener("click", () => {
+    const nodo = document.getElementById("ed-nodo").value;
+    const valores = leerCapacidad("ed-cap");
+    if (!nodo || !Object.keys(valores).length) return avisar("Elige la VM (arriba) y al menos un valor de capacidad.");
+    limpiarCapacidad("ed-cap");
+    agregar({ op: "capacidad", nodo, ...valores });
+  });
+
+  document.getElementById("form-editar").addEventListener("submit", async ev => {
+    ev.preventDefault();
+    if (!edicion.ops.length) return;
+    const boton = document.getElementById("ed-aplicar");
+    boton.disabled = true; boton.textContent = "Aplicando…";
+    const operaciones = edicion.ops.map(({ _clave, ...op }) => op);
+    try {
+      const s = await api("PUT", `/slices/${edicion.slice.id}/editar`, { operaciones });
+      dlg.close();
+      estado.detalle = s;
+      activarTab("detalle");
+      renderDetalle(s);
+      cargarSlices(); cargarRecursos(); cargarBroadcast();
+    } catch (e) {
+      avisar(e.message);
+    } finally {
+      boton.disabled = false; boton.textContent = "Aplicar cambios";
+    }
+  });
 }
 
 async function revisarResiduos(confirmar) {

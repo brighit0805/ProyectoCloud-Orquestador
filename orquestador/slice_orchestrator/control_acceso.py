@@ -46,9 +46,13 @@ PERMISOS_POR_ROL: list[dict[str, Any]] = [
     {"tarea": "Ver sus trabajos en la cola", "usuario": True, "admin": True},
     {"tarea": "Ver el uso de los servidores y su propio consumo", "usuario": True, "admin": True},
     {"tarea": "Ver el control de broadcast por servidor", "usuario": True, "admin": True},
+    {"tarea": "Ver el catálogo de imágenes e importar imágenes nuevas", "usuario": True, "admin": True},
+    {"tarea": "Reconciliar sus slices con el estado real de la infraestructura", "usuario": True, "admin": True},
+    {"tarea": "Limpiar su historial de trabajos terminados", "usuario": True, "admin": True},
     {"tarea": "Cambiar su contraseña", "usuario": True, "admin": True},
     {"tarea": "Ver y eliminar los slices de todos los usuarios", "usuario": False, "admin": True},
     {"tarea": "Ver la cola de trabajos de todos los usuarios", "usuario": False, "admin": True},
+    {"tarea": "Monitoreo en vivo con el detalle de las VMs de todos", "usuario": False, "admin": True},
     {"tarea": "Crear y eliminar usuarios, y asignar su rol", "usuario": False, "admin": True},
     {"tarea": "Limpiar recursos huérfanos del clúster (OpenStack)", "usuario": False, "admin": True},
 ]

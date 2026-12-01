@@ -727,6 +727,7 @@ class ServicioSlices:
                     "imagen": n.imagen, "host": n.host_id, "estado": n.estado,
                     "acceso_internet": n.acceso_internet, "interfaces": interfaces,
                     "puerto_ssh": n.puerto_ssh, "ip_acceso": n.ip_acceso,
+                    "ssh": self._comando_ssh(n) if activo else None,
                 })
             claves = {n.id: composicion.clave_de(n) for n in slc.nodos}
             enlaces = [{"id": e.id, "a": claves.get(e.nodo_origen), "b": claves.get(e.nodo_destino),
@@ -735,6 +736,26 @@ class ServicioSlices:
                     "estado": slc.estado.value, "tipo": slc.tipo_topologia.value,
                     "zona": slc.zona_disponibilidad, "vlan_servicio": slc.vlan_servicio,
                     "nodos": nodos, "enlaces": enlaces}
+
+    @staticmethod
+    def _comando_ssh(n: Any) -> str | None:
+        """Comando SSH listo para copiar hacia la VM (R5, acceso entrante).
+
+        Linux: la VM se publica con DNAT en un puerto de su worker, pero la IP
+        del worker es de la red de gestión y no se alcanza desde fuera (29-nov):
+        se salta por el headnode con ProxyJump (``BASTION_SSH``). OpenStack: la
+        IP de acceso ya es externa, SSH directo."""
+        cred = direccionamiento.CREDENCIALES.get(n.flavor)
+        usuario = cred[0] if cred else "<usuario>"
+        if n.puerto_ssh:
+            worker = getattr(cfg_cluster, "WORKERS", {}).get(n.host_id, {})
+            ip_worker = worker.get("ip", n.host_id)
+            bastion = getattr(cfg_cluster, "BASTION_SSH", None)
+            salto = f"-J {bastion} " if bastion else ""
+            return f"ssh {salto}-p {n.puerto_ssh} {usuario}@{ip_worker}"
+        if n.ip_acceso:
+            return f"ssh {usuario}@{n.ip_acceso}"
+        return None
 
     def eliminar_slice(self, usuario: str, slice_id: str) -> dict[str, Any]:
         usuario = self._usuario(usuario)
@@ -801,6 +822,11 @@ class ServicioSlices:
 
     def listar_trabajos(self, usuario: str, todos: bool = False) -> list[dict[str, Any]]:
         return self._cola().listar(None if todos else self._usuario(usuario))
+
+    def purgar_trabajos(self, usuario: str, todos: bool = False) -> dict[str, Any]:
+        """Limpia del historial los trabajos ya terminados (propios, o de
+        todos si ``todos``, solo para admin desde la API)."""
+        return {"purgados": self._cola().purgar(None if todos else self._usuario(usuario))}
 
     def esperar_trabajo(self, trabajo_id: str, timeout: float | None = None) -> dict[str, Any]:
         return self._cola().esperar(trabajo_id, timeout)
@@ -887,11 +913,14 @@ class ServicioSlices:
                     for n in s.nodos:
                         if n.host_id in disco_por_host:
                             disco_por_host[n.host_id] += n.disco_gb
+            plataforma = self.plataforma()
             salida_hosts = [{
-                "host": h.id, "zona": h.zona_disponibilidad,
+                "host": h.id, "nombre": h.nombre, "zona": h.zona_disponibilidad,
+                "plataforma": plataforma, "activo": h.activo,
                 "vcpu_usados": h.vcpu_usados, "vcpu_total": h.capacidad_vcpu,
                 "ram_usada_mb": h.ram_usados_mb, "ram_total_mb": h.capacidad_ram_mb,
                 "disco_usado_gb": round(disco_por_host[h.id], 2),
+                "disco_total_gb": h.capacidad_disco_gb,
             } for h in hosts]
             mios = []
             total = {"vcpu": 0, "ram_mb": 0, "disco_gb": 0.0}
@@ -907,6 +936,10 @@ class ServicioSlices:
                 total["ram_mb"] += r
                 total["disco_gb"] = round(total["disco_gb"] + d, 2)
             return {"hosts": salida_hosts, "mis_slices": mios, "total_mio": total}
+
+    def plataforma(self) -> str:
+        """'openstack' o 'linux', según el driver con el que corre el servicio."""
+        return "openstack" if "openstack" in type(self._driver).__name__.lower() else "linux"
 
     def monitoreo_uso(self, intervalo_s: float = 5.0) -> dict[str, Any]:
         """Uso REAL (CPU y RAM) de cada host y de sus VMs frente a lo ASIGNADO.
