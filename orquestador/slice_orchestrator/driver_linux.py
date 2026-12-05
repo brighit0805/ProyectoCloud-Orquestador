@@ -669,6 +669,40 @@ class DriverLinux:
         except Exception:      # noqa: BLE001
             return 0
 
+    def imagenes_disponibles(self) -> set[str] | None:
+        """Nombres de las imágenes base que hay en ``repo_imagenes`` (de donde
+        ``asegurar_imagen`` las copia a cada worker). None en modo SIMULADO:
+        ahí no se sabe ni importa, cualquier imagen del catálogo sirve."""
+        if self.modo != ModoDriver.REAL:
+            return None
+        try:
+            return {f for f in os.listdir(self.repo_imagenes)
+                    if f.endswith((".qcow2", ".img")) and os.path.isfile(os.path.join(self.repo_imagenes, f))}
+        except OSError:
+            return set()
+
+    def subir_imagen(self, nombre: str, ruta) -> str:
+        """Deja la imagen importada en ``repo_imagenes`` con su nombre, que es
+        de donde ``asegurar_imagen`` la copia a los workers al desplegar.
+        Devuelve la ruta en el repositorio si la copió el orquestador, o ""
+        si ya estaba ahí (así ``borrar_imagen`` nunca borra una imagen que
+        no puso él)."""
+        destino = os.path.join(self.repo_imagenes, nombre)
+        if os.path.abspath(str(ruta)) == os.path.abspath(destino) or os.path.isfile(destino):
+            return ""
+        os.makedirs(self.repo_imagenes, exist_ok=True)
+        shutil.copyfile(str(ruta), destino)
+        logger.info("[REAL] imagen %s copiada al repositorio %s", nombre, self.repo_imagenes)
+        return destino
+
+    def borrar_imagen(self, nombre: str, imagen_id: str | None = None) -> bool:
+        """Quita del repositorio la copia que dejó ``subir_imagen`` (solo esa)."""
+        if not imagen_id or os.path.basename(imagen_id) != nombre or not os.path.isfile(imagen_id):
+            return False
+        os.remove(imagen_id)
+        logger.info("[REAL] imagen %s borrada del repositorio", nombre)
+        return True
+
     def liberar_imagen_si_huerfana(self, host_uri: str, imagen: str) -> bool:
         """Borra la copia de la imagen base en el worker SI la creó el
         orquestador y NINGUNA VM de ese worker depende ya de ella.

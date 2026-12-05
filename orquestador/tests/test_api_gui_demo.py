@@ -180,6 +180,14 @@ class TestApiGuiDemo(unittest.TestCase):
         self.assertEqual(st, 201, nuevo)
         self.assertEqual((nuevo["nombre"], len(nuevo["nodos"])), ("copia", 2))
 
+    def test_gui_se_sirve_sin_cache_y_con_las_pestanas_nuevas(self):
+        import urllib.request
+        with urllib.request.urlopen(self.base + "/", timeout=5) as r:
+            self.assertIn("no-cache", r.headers.get("Cache-Control", ""))
+            html = r.read().decode("utf-8")
+        for marca in ('data-tab="monitoreo"', 'data-tab="imagenes"', 'id="dlg-editar"', 'id="d-flavor"'):
+            self.assertIn(marca, html)
+
     # -- Gaps 5 y 6 ---------------------------------------------------------
     def test_reconciliar(self):
         self._crear("rec", desplegar=True)

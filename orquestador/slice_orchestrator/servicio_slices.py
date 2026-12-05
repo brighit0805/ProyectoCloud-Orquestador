@@ -359,12 +359,39 @@ class ServicioSlices:
         with self._lock:
             return control_broadcast.calcular_plan(self._slices.values()).resumen()
 
-    def _validar_imagenes(self, slc: Slice) -> None:
+    def _imagenes_disponibles(self) -> set[str] | None:
+        """Imágenes que la infraestructura tiene de verdad, o None si el
+        driver no lo sabe (simulado, OpenStack): entonces no se restringe."""
+        consultar = getattr(self._driver, "imagenes_disponibles", None)
+        if consultar is None:
+            return None
+        try:
+            return consultar()
+        except Exception:          # noqa: BLE001 -- no saberlo no debe impedir trabajar
+            return None
+
+    def _validar_imagenes(self, slc: Slice, original: Slice | None = None) -> None:
+        """``original``: al editar, las VMs que ya existían con la misma imagen
+        no se revisan contra el clúster (ya tienen su copia en el worker)."""
+        previas = {(n.id, n.imagen) for n in original.nodos} if original is not None else set()
         for n in slc.nodos:
             if n.imagen not in self._imagenes:
                 raise ErrorServicio(
                     f"La imagen '{n.imagen}' de {composicion.clave_de(n)} no está en el catálogo. "
                     "Impórtela primero con 'imagen importar'.")
+        disponibles = self._imagenes_disponibles()
+        if disponibles is None:
+            return
+        faltan: dict[str, list[str]] = {}
+        for n in slc.nodos:
+            if n.imagen not in disponibles and (n.id, n.imagen) not in previas:
+                faltan.setdefault(n.imagen, []).append(composicion.clave_de(n))
+        if faltan:
+            detalle = "; ".join(f"'{img}' (de {', '.join(vms)})" for img, vms in faltan.items())
+            hay = ", ".join(sorted(disponibles)) or "ninguna"
+            raise ErrorServicio(
+                f"Imagen no disponible en el clúster: {detalle}. Imágenes disponibles: {hay}. "
+                "Elija otro flavor o imagen para esas VMs, o importe la imagen que necesita.")
 
     def listar_zonas(self) -> list[dict]:
         """Lista las zonas de disponibilidad reales vistas en los hosts ya
@@ -389,8 +416,12 @@ class ServicioSlices:
         return copy.deepcopy(CATALOGO_TOPOLOGIAS)
 
     def listar_flavors(self) -> list[dict[str, Any]]:
+        """``disponible``: si la imagen del flavor está en el clúster (None si
+        el driver no lo puede saber)."""
+        disponibles = self._imagenes_disponibles()
         return [{"nombre": f.nombre, "vcpu": f.vcpu, "ram_mb": f.ram_mb,
-                 "disco_gb": f.disco_gb, "imagen": f.imagen}
+                 "disco_gb": f.disco_gb, "imagen": f.imagen,
+                 "disponible": None if disponibles is None else f.imagen in disponibles}
                 for f in CATALOGO_FLAVORS.values()]
 
     def _construir(self, slice_id: str, nombre: str, usuario: str, spec: dict) -> Slice:
@@ -561,7 +592,7 @@ class ServicioSlices:
             try:
                 for op in operaciones:
                     self._aplicar_operacion(trabajo, op)
-                self._validar_imagenes(trabajo)
+                self._validar_imagenes(trabajo, original=slc)
             except ValueError as exc:
                 raise ErrorServicio(str(exc)) from None
 
@@ -1013,9 +1044,13 @@ class ServicioSlices:
         return _reconciliar(slices, hosts, driver, composicion.clave_de)
 
     def listar_imagenes(self) -> list[dict[str, Any]]:
+        """El catálogo, con ``disponible``: si la imagen está de verdad en el
+        clúster (None si el driver no lo puede saber)."""
+        disponibles = self._imagenes_disponibles()
         with self._lock:
             self._sincronizar()
-            return [dict(i) for i in self._imagenes.values()]
+            return [{**i, "disponible": None if disponibles is None else i["nombre"] in disponibles}
+                    for i in self._imagenes.values()]
 
     def importar_imagen(self, usuario: str, nombre: str, origen: str) -> dict[str, Any]:
         """Registra una imagen qcow2 en el catálogo tras validar el archivo.

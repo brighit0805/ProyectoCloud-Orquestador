@@ -248,7 +248,7 @@
                 <label for="d-nombre">Nombre del slice</label>
                 <input type="text" id="d-nombre" placeholder="mi-slice-1" maxlength="30" required
                        aria-describedby="d-nombre-ayuda">
-                <p class="campo-ayuda" id="d-nombre-ayuda">Minúsculas, números y guiones, de 1 a 30 caracteres.</p>
+                <p class="campo-ayuda" id="d-nombre-ayuda">Letras, números, guiones y guiones bajos, de 1 a 30 caracteres.</p>
                 <p class="campo-error oculto" id="d-nombre-error" role="alert"></p>
               </div>
 
@@ -272,7 +272,15 @@
 
               <div class="campo">
                 <label for="d-zona">Zona de disponibilidad</label>
-                <select id="d-zona"><option value="">Sin especificar</option></select>
+                <select id="d-zona" required aria-describedby="d-zona-error"><option value="">Elige una zona…</option></select>
+                <p class="campo-error oculto" id="d-zona-error" role="alert"></p>
+              </div>
+
+              <div class="campo">
+                <label for="d-flavor">Flavor de las VMs</label>
+                <select id="d-flavor" aria-describedby="d-flavor-ayuda d-flavor-error"></select>
+                <p class="campo-ayuda" id="d-flavor-ayuda">Se usa en todas las VMs; abajo puedes cambiarlo para alguna en particular.</p>
+                <p class="campo-error oculto" id="d-flavor-error" role="alert"></p>
               </div>
 
               <details class="seccion-plegable">
@@ -451,7 +459,7 @@
       <section id="tab-imagenes" class="panel-tab oculto">
         <div class="tarjeta">
           <h2>Importar imagen</h2>
-          <p class="campo-ayuda">La imagen qcow2 debe estar ya en el servidor del orquestador (p. ej. subida con <span class="mono">scp</span>). Se valida su firma qcow2, se registra con su tamaño y SHA-256 y, con OpenStack, se sube a Glance.</p>
+          <p class="campo-ayuda">La imagen qcow2 debe estar ya en el servidor del orquestador (p. ej. subida con <span class="mono">scp</span>). Se valida su firma qcow2, se registra con su tamaño y SHA-256 y queda lista para desplegar: en el clúster Linux se copia al repositorio de imágenes y en OpenStack se sube a Glance.</p>
           <form id="form-imagen" class="fila-formulario" novalidate>
             <label>Nombre<input type="text" id="img-nombre" autocomplete="off" placeholder="ubuntu-22.04.qcow2"></label>
             <label>Ruta en el servidor<input type="text" id="img-origen" autocomplete="off" placeholder="/home/ubuntu/imagenes/ubuntu-22.04.qcow2"></label>
@@ -467,7 +475,7 @@
           </div>
           <div class="tabla-scroll">
             <table id="tabla-imagenes" class="tabla">
-              <thead><tr><th>Imagen</th><th>Origen</th><th>Tamaño</th><th>Importada por</th><th>En la plataforma</th><th class="col-acciones">Acciones</th></tr></thead>
+              <thead><tr><th>Imagen</th><th>En el clúster</th><th>Origen</th><th>Tamaño</th><th>Importada por</th><th class="col-acciones">Acciones</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
@@ -559,6 +567,14 @@
       <button type="button" class="btn-icono" id="ed-cerrar" aria-label="Cerrar"><svg class="ico"><use href="#i-cerrar"/></svg></button>
     </div>
     <p class="campo-ayuda" id="ed-ayuda"></p>
+
+    <div id="ed-fila-zona">
+      <h4 class="ed-titulo">Zona de disponibilidad</h4>
+      <div class="fila-capacidad">
+        <label class="ancho-2">Zona<select id="ed-zona"></select></label>
+        <button type="button" id="ed-cambiar-zona" class="secundario chico">Cambiar zona</button>
+      </div>
+    </div>
 
     <h4 class="ed-titulo">Agregar una VM</h4>
     <div class="fila-capacidad">

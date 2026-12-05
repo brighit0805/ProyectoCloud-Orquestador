@@ -140,6 +140,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("form-imagen").addEventListener("submit", onImportarImagen);
   document.getElementById("btn-refrescar-imagenes").addEventListener("click", cargarImagenes);
   document.getElementById("cap-flavor").addEventListener("change", e => sugerirDesdeFlavor(e.target.value, "cap-imagen"));
+  document.getElementById("d-flavor").addEventListener("change", () => limpiarError("d-flavor"));
 
   if (estado.token) mostrarApp();
 });
@@ -211,8 +212,10 @@ function poblarCatalogoYZonas() {
     if (t.tipo !== "bus") selInjTipo.appendChild(new Option(t.tipo, t.tipo));
   }
   const selZona = document.getElementById("d-zona");
-  selZona.innerHTML = '<option value="">Sin especificar</option>';
+  selZona.innerHTML = '<option value="">Elige una zona…</option>';
   for (const z of estado.zonas) selZona.appendChild(new Option(`${z.zona} (${z.hosts.join(", ")})`, z.zona));
+  if (estado.zonas.length === 1) selZona.value = estado.zonas[0].zona;   // una sola zona: ya elegida
+  selZona.addEventListener("change", () => limpiarError("d-zona"));
   aplicarCambioTopologia();
   valorPrevioTipo = document.getElementById("d-tipo").value;
   valorPrevioNodos = document.getElementById("d-nodos").value;
@@ -364,12 +367,22 @@ function limpiarError(campo) {
 }
 
 function validarFormulario() {
-  limpiarError("d-nombre"); limpiarError("d-nodos");
+  for (const c of ["d-nombre", "d-nodos", "d-zona", "d-flavor"]) limpiarError(c);
   let primerError = null;
   const nombre = document.getElementById("d-nombre").value.trim();
-  if (!/^[a-z0-9][a-z0-9-]{0,29}$/.test(nombre)) {
-    mostrarError("d-nombre", "Usa minúsculas, números y guiones (1 a 30 caracteres).");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,29}$/.test(nombre)) {      // igual que el backend
+    mostrarError("d-nombre", "Usa letras, números, guiones y guiones bajos (1 a 30 caracteres).");
     primerError = primerError || "d-nombre";
+  }
+  if (estado.zonas.length && !document.getElementById("d-zona").value) {
+    mostrarError("d-zona", "Selecciona una zona de disponibilidad: sin ella el slice no se puede desplegar.");
+    primerError = primerError || "d-zona";
+  }
+  const faltan = imagenesNoDisponibles();
+  if (faltan.length) {
+    mostrarError("d-flavor", faltan.map(([img, vms]) => `La imagen ${img} (${vms.join(", ")})`).join("; ") +
+      " no está disponible en el clúster. Elige otro flavor o imagen, o súbela desde la pestaña Imágenes.");
+    primerError = primerError || "d-flavor";
   }
   const tipo = document.getElementById("d-tipo").value;
   const info = estado.catalogo.find(t => t.tipo === tipo);
@@ -520,20 +533,88 @@ function textoCapacidad(c) {
   return partes.join(", ");
 }
 
+// disponible === false: el clúster no tiene esa imagen (null = no se sabe, se permite).
+const NO_DISPONIBLE = " — no está en el clúster";
+function imagenDisponible(nombre) {
+  const i = estado.imagenes.find(x => x.nombre === nombre);
+  return !i || i.disponible !== false;
+}
+function flavorDisponible(nombre) {
+  const f = estado.flavors.find(x => x.nombre === nombre);
+  return !f || f.disponible !== false;
+}
+
 function poblarFlavorsEImagenes() {
-  const flavors = estado.flavors.map(f => [f.nombre, `${f.nombre} — ${f.vcpu} vCPU, ${f.ram_mb} MB, ${f.disco_gb} GB`]);
-  const imagenes = estado.imagenes.map(i => [i.nombre, i.nombre]);
+  const flavors = estado.flavors.map(f => [f.nombre,
+    `${f.nombre} — ${f.vcpu} vCPU, ${f.ram_mb} MB, ${f.disco_gb} GB${f.disponible === false ? NO_DISPONIBLE : ""}`, f.disponible === false]);
+  const imagenes = estado.imagenes.map(i => [i.nombre, i.nombre + (i.disponible === false ? NO_DISPONIBLE : ""), i.disponible === false]);
   const llenar = (id, opciones, vacio) => {
     const sel = document.getElementById(id);
     if (!sel) return;
     const actual = sel.value;
     sel.innerHTML = "";
-    sel.appendChild(new Option(vacio, ""));
-    for (const [valor, texto] of opciones) sel.appendChild(new Option(texto, valor));
-    if ([...sel.options].some(o => o.value === actual)) sel.value = actual;
+    if (vacio !== null) sel.appendChild(new Option(vacio, ""));
+    for (const [valor, texto, bloqueada] of opciones) {
+      const o = new Option(texto, valor);
+      o.disabled = bloqueada;          // no se puede elegir una imagen que no existe
+      sel.appendChild(o);
+    }
+    if ([...sel.options].some(o => o.value === actual && !o.disabled)) sel.value = actual;
+    else if (vacio === null) {       // sin valor previo válido: el primer flavor disponible
+      const primero = [...sel.options].find(o => !o.disabled);
+      if (primero) sel.value = primero.value;
+    }
   };
-  for (const id of ["cap-flavor", "ed-flavor", "ed-cap-flavor"]) llenar(id, flavors, id === "ed-flavor" ? "por defecto" : "— sin cambio —");
+  llenar("d-flavor", flavors, null);
+  for (const id of ["cap-flavor", "ed-flavor", "ed-cap-flavor"]) llenar(id, flavors, id === "ed-flavor" ? "el del slice" : "— el de todas —");
   for (const id of ["cap-imagen", "ed-imagen", "ed-cap-imagen"]) llenar(id, imagenes, id === "ed-imagen" ? "la del flavor" : "— la del flavor —");
+  // Una VM nueva hereda por defecto el flavor que se eligió arriba para todo el slice.
+  const edFlavor = document.getElementById("ed-flavor");
+  if (edFlavor && !edFlavor.value) {
+    const def = document.getElementById("d-flavor").value;
+    if (def && flavorDisponible(def)) { edFlavor.value = def; sugerirDesdeFlavor(def, "ed-imagen"); }
+  }
+}
+
+// Capacidad que se enviará por VM: el flavor del slice para todas y, encima,
+// lo que se haya fijado a mano para cada una.
+function capacidadPorVm() {
+  const def = document.getElementById("d-flavor").value;
+  const salida = {};
+  for (const clave of todasLasClaves()) salida[clave] = def ? { flavor: def } : {};
+  for (const { nodo, ...v } of diseno.capacidad) salida[nodo] = { ...(salida[nodo] || {}), ...v };
+  return salida;
+}
+
+// [[imagen, [vm…]], …] de las imágenes elegidas que el clúster no tiene.
+function imagenesNoDisponibles() {
+  const faltan = {};
+  for (const [clave, v] of Object.entries(capacidadPorVm())) {
+    const flavor = estado.flavors.find(f => f.nombre === v.flavor);
+    const imagen = v.imagen || (flavor && flavor.imagen);
+    if (imagen && !imagenDisponible(imagen)) (faltan[imagen] = faltan[imagen] || []).push(clave);
+  }
+  return Object.entries(faltan);
+}
+
+// Traduce los errores más comunes del backend a algo accionable en la GUI.
+function amigable(mensaje) {
+  const m = String(mensaje || "");
+  let r;
+  if ((r = /No existe la imagen base '([^']+)'/.exec(m))) {
+    const img = r[1].split(/[\\/]/).pop();
+    return `La imagen ${img} no existe en el servidor. Ve a Imágenes para importarla, o cambia el flavor o la imagen de la VM con Editar.`;
+  }
+  if (/Imagen no disponible en el clúster/.test(m))
+    return m.replace("Elija otro flavor o imagen para esas VMs, o importe la imagen que necesita.",
+                     "Cambia el flavor o la imagen de esas VMs (Editar), o súbela desde la pestaña Imágenes.");
+  if (/zona de disponibilidad es obligatoria/i.test(m))
+    return "Debes seleccionar una zona de disponibilidad antes de desplegar. Usa Editar → Zona de disponibilidad.";
+  if (/ya tiene un trabajo en la cola/.test(m))
+    return "Ya hay un trabajo pendiente o en curso para este slice. Espera a que termine (pestaña Trabajos) y vuelve a intentarlo.";
+  if (/trabajos sin terminar/.test(m))
+    return m + " Revisa la pestaña Trabajos.";
+  return m;
 }
 
 // Al elegir un flavor, propone su imagen (se puede cambiar después).
@@ -747,8 +828,8 @@ async function onCrearSlice() {
     const enlaces_extra = [...diseno.enlacesExtra].map(k => k.split("|"));
     const enlaces_quitados = [...diseno.enlacesQuitados].map(k => k.split("|"));
     const capacidad = {};
-    for (const { nodo, ...v } of diseno.capacidad) {
-      if (Object.keys(v).length) capacidad[nodo] = v;
+    for (const [clave, v] of Object.entries(capacidadPorVm())) {
+      if (Object.keys(v).length) capacidad[clave] = v;
     }
 
     const spec = {
@@ -774,7 +855,7 @@ async function onCrearSlice() {
     msg.className = "mensaje ok";
     cargarSlices(); cargarRecursos(); cargarTrabajos();
   } catch (e) {
-    msg.textContent = e.message;
+    msg.textContent = amigable(e.message);
     msg.className = "mensaje error";
   } finally {
     enviandoSlice = false; boton.disabled = false; boton.textContent = textoOriginal;
@@ -1157,7 +1238,7 @@ async function eliminarSlice(id, nombre) {
     await cargarTrabajos();
     activarTab("trabajos");
   } catch (e) {
-    alert(e.message);
+    alert(amigable(e.message));
   }
 }
 
@@ -1225,7 +1306,7 @@ async function desplegarSlice(id, nombre) {
     await cargarTrabajos();
     activarTab("trabajos");
   } catch (e) {
-    alert(`No se pudo encolar el despliegue de "${nombre}": ${e.message}`);
+    alert(`No se pudo desplegar "${nombre}": ${amigable(e.message)}`);
   }
 }
 
@@ -1278,7 +1359,7 @@ function renderTablaTrabajos() {
     const sl = estado.slices.find(x => x.id === t.slice_id);
     const dur = t.iniciado && t.terminado ? `${(t.terminado - t.iniciado).toFixed(1)} s`
               : t.estado === "en_curso" ? "en curso…" : "-";
-    const detalle = t.error ? `<span class="celda-error">${esc(t.error)}</span>`
+    const detalle = t.error ? `<span class="celda-error">${esc(amigable(t.error))}</span>`
                   : t.estado === "completado" ? "ok" : "";
     return `<tr><td>${esc(t.id)}</td><td>${esc(t.tipo)}</td>
       <td>${esc(sl ? sl.nombre + " (" + t.slice_id + ")" : t.slice_id)}</td><td>${esc(t.usuario)}</td>
@@ -1488,10 +1569,11 @@ async function cargarImagenes() {
     for (const i of estado.imagenes) {
       const base = i.origen === "catalogo";
       const tr = document.createElement("tr");
-      tr.innerHTML = `<td class="mono"><b>${esc(i.nombre)}</b></td>
+      const enCluster = i.disponible === true ? '<span class="estado-pill estado-activo">disponible</span>'
+        : i.disponible === false ? '<span class="estado-pill estado-error">no está</span>' : '<span class="tenue">—</span>';
+      tr.innerHTML = `<td class="mono"><b>${esc(i.nombre)}</b></td><td>${enCluster}</td>
         <td>${base ? '<span class="chip">catálogo base</span>' : `<span class="mono tenue">${esc(i.origen)}</span>`}</td>
-        <td>${esc(fmtBytes(i.tamano_bytes))}</td><td>${esc(i.importada_por || "-")}</td>
-        <td>${i.subida_a_plataforma ? "sí" : base ? "-" : "no (solo registro)"}</td><td class="acciones"></td>`;
+        <td>${esc(fmtBytes(i.tamano_bytes))}</td><td>${esc(i.importada_por || "-")}</td><td class="acciones"></td>`;
       if (!base) {
         const b = document.createElement("button");
         b.type = "button"; b.className = "btn-accion peligro"; b.title = "Quitar imagen";
@@ -1578,6 +1660,13 @@ function abrirEdicion(s) {
   // En vivo solo se agregan/quitan VMs y enlaces: cambiar la capacidad o el
   // acceso a Internet de una VM ya creada no se aplica sobre la infraestructura.
   document.getElementById("ed-fila-capacidad").classList.toggle("oculto", activo);
+  // La zona solo se cambia antes de desplegar (ya desplegado, las VMs ya están en sus servidores).
+  document.getElementById("ed-fila-zona").classList.toggle("oculto", activo);
+  const selZona = document.getElementById("ed-zona");
+  selZona.innerHTML = "";
+  for (const z of estado.zonas) selZona.appendChild(new Option(`${z.zona} (${z.hosts.join(", ")})`, z.zona));
+  if (s.zona) selZona.value = s.zona;
+  document.getElementById("ed-flavor").value = "";
   document.getElementById("ed-internet-si").classList.toggle("oculto", activo);
   document.getElementById("ed-internet-no").classList.toggle("oculto", activo);
   document.getElementById("ed-mensaje").className = "mensaje oculto";
@@ -1636,6 +1725,7 @@ function describirOp(op) {
     case "agregar_enlace": return `Agregar enlace ${op.a} — ${op.b}`;
     case "quitar_enlace": return `Quitar enlace ${op.a} — ${op.b}`;
     case "eliminar_nodo": return `Eliminar VM ${op.nodo}`;
+    case "zona": return `Cambiar la zona a ${op.zona}`;
     case "acceso_internet": return `${op.valor ? "Dar" : "Quitar"} Internet a ${op.nodo}`;
     case "capacidad": return `Capacidad de ${op.nodo}: ${textoCapacidad(op)}`;
     default: return op.op;
@@ -1651,9 +1741,19 @@ function configurarDialogoEdicion() {
   document.getElementById("ed-flavor").addEventListener("change", e => sugerirDesdeFlavor(e.target.value, "ed-imagen"));
   document.getElementById("ed-cap-flavor").addEventListener("change", e => sugerirDesdeFlavor(e.target.value, "ed-cap-imagen"));
 
+  document.getElementById("ed-cambiar-zona").addEventListener("click", () => {
+    const zona = document.getElementById("ed-zona").value;
+    if (!zona) return avisar("Elige una zona.");
+    edicion.ops = edicion.ops.filter(o => o.op !== "zona");
+    agregar({ op: "zona", zona });
+  });
   document.getElementById("ed-agregar-nodo").addEventListener("click", () => {
-    const flavor = document.getElementById("ed-flavor").value;
+    const flavor = document.getElementById("ed-flavor").value || document.getElementById("d-flavor").value;
     const imagen = document.getElementById("ed-imagen").value;
+    const f = estado.flavors.find(x => x.nombre === flavor);
+    const efectiva = imagen || (f && f.imagen);
+    if (efectiva && !imagenDisponible(efectiva))
+      return avisar(`La imagen ${efectiva} no está disponible en el clúster. Elige otro flavor o imagen, o súbela desde la pestaña Imágenes.`);
     const conectar = document.getElementById("ed-conectar").value;
     const op = { op: "agregar_nodo", _clave: "nueva" };
     if (flavor) op.flavor = flavor;
@@ -1710,7 +1810,7 @@ function configurarDialogoEdicion() {
       renderDetalle(s);
       cargarSlices(); cargarRecursos(); cargarBroadcast();
     } catch (e) {
-      avisar(e.message);
+      avisar(amigable(e.message));
     } finally {
       boton.disabled = false; boton.textContent = "Aplicar cambios";
     }
