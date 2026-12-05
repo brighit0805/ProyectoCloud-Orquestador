@@ -327,9 +327,17 @@ def _verificar_vm_activa(driver, host_uri: str, nombre_vm: str, descripcion: str
 
 
 def _interfaz_acceso(slc: Slice, nodo, config: dict | None):
-    """Interfaz extra hacia el headnode para los nodos con salida a Internet.
-    Devuelve (InterfazAcceso para la semilla, dict para el driver) o (None, None)."""
-    if not config or not nodo.acceso_internet:
+    """Interfaz extra de acceso (SSH entrante + opcionalmente Internet).
+
+    Se activa para TODOS los nodos cuando ``config`` está disponible (driver
+    real), de modo que el SSH entrante (R5) funcione siempre — no solo cuando
+    el nodo pidió ``acceso_internet``.  La NIC se conecta a la red NAT de
+    libvirt ("default") que provee DHCP; el DNAT posterior en
+    ``_configurar_ssh_si_corresponde`` la hace alcanzable desde el headnode.
+
+    Devuelve (InterfazAcceso para la semilla, dict para el driver) o (None, None).
+    """
+    if not config:
         return None, None
     if config.get("red_libvirt"):                   # NIC NAT de libvirt con DHCP
         mac = direccionamiento.mac_acceso(slc.id, nodo.id)
@@ -338,7 +346,10 @@ def _interfaz_acceso(slc: Slice, nodo, config: dict | None):
     clave = nodo.nombre.rsplit("-", 1)[-1]          # "demo-ex1-vm1" -> "vm1"
     ip = config["ips"].get(clave)
     if ip is None:
-        raise ValueError(f"config_acceso no define IP para {clave}")
+        # Modo headnode con IPs estáticas: solo los nodos con IP asignada
+        # reciben NIC de acceso.  En modo nat_libvirt (rama de arriba) todos
+        # la reciben porque DHCP asigna la IP automáticamente.
+        return None, None
     mac = direccionamiento.mac_acceso(slc.id, nodo.id)
     nic = direccionamiento.InterfazAcceso(
         mac=mac, ip=ip, prefijo=config.get("prefijo", 24),
@@ -360,21 +371,23 @@ def _puerto_ssh_determinista(slice_id: str, nodo_id: str) -> int:
 
 def _configurar_ssh_si_corresponde(driver, slc: Slice, nodo, acceso_drv: dict | None,
                                     host_uri: str) -> None:
-    """Publica cómo conectarse por SSH a ``nodo`` si pidió acceso a Internet.
+    """Publica cómo conectarse por SSH a ``nodo``.
 
-    En Linux real (R5) se hace DNAT de un puerto del worker al :22 de la VM
+    Se ejecuta para TODOS los nodos (no solo los que pidieron Internet) de
+    modo que el SSH entrante (R5) esté siempre disponible.
+
+    En Linux real se hace DNAT de un puerto del worker al :22 de la VM
     (``configurar_ssh_entrante``). En OpenStack real no hace falta NAT -- el
     puerto de acceso ya tiene una IP externa propia desde que se creó -- pero
     el usuario final no tenía antes ninguna forma de verla sin un comando
     admin (``openstack server list``); aquí se lee esa IP y se guarda igual
     que en Linux para que el CLI la muestre (ver cli.py)."""
-    if not nodo.acceso_internet:
-        return
     if acceso_drv and acceso_drv.get("red_libvirt") and hasattr(driver, "configurar_ssh_entrante"):
         puerto = _puerto_ssh_determinista(slc.id, nodo.id)
         try:
             ip_vm = driver.configurar_ssh_entrante(
-                host_uri, acceso_drv["red_libvirt"], acceso_drv["mac"], puerto)
+                host_uri, acceso_drv["red_libvirt"], acceso_drv["mac"], puerto,
+                intentos=20, espera_s=3.0)
         except Exception as exc:       # noqa: BLE001
             # No tumba el despliegue: la VM ya está activa y accesible por consola;
             # el SSH entrante es un extra. Se deja constancia en el log.
@@ -653,6 +666,7 @@ def editar_slice_desplegado(
                 driver, host.uri_libvirt, nodo.nombre,
                 f"VM {nodo.nombre} en {host.id}", intentos_verificacion, espera_verificacion_s)
             nodo.estado = "activo"
+            _configurar_ssh_si_corresponde(driver, slc_nuevo, nodo, acceso_drv, host.uri_libvirt)
 
     except Exception as exc:
         logger.error("Falló la edición en vivo del slice %s: %s. Revirtiendo solo lo agregado...",
