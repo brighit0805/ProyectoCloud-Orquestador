@@ -359,12 +359,39 @@ class ServicioSlices:
         with self._lock:
             return control_broadcast.calcular_plan(self._slices.values()).resumen()
 
-    def _validar_imagenes(self, slc: Slice) -> None:
+    def _imagenes_disponibles(self) -> set[str] | None:
+        """Imágenes que la infraestructura tiene de verdad, o None si el
+        driver no lo sabe (simulado, OpenStack): entonces no se restringe."""
+        consultar = getattr(self._driver, "imagenes_disponibles", None)
+        if consultar is None:
+            return None
+        try:
+            return consultar()
+        except Exception:          # noqa: BLE001 -- no saberlo no debe impedir trabajar
+            return None
+
+    def _validar_imagenes(self, slc: Slice, original: Slice | None = None) -> None:
+        """``original``: al editar, las VMs que ya existían con la misma imagen
+        no se revisan contra el clúster (ya tienen su copia en el worker)."""
+        previas = {(n.id, n.imagen) for n in original.nodos} if original is not None else set()
         for n in slc.nodos:
             if n.imagen not in self._imagenes:
                 raise ErrorServicio(
                     f"La imagen '{n.imagen}' de {composicion.clave_de(n)} no está en el catálogo. "
                     "Impórtela primero con 'imagen importar'.")
+        disponibles = self._imagenes_disponibles()
+        if disponibles is None:
+            return
+        faltan: dict[str, list[str]] = {}
+        for n in slc.nodos:
+            if n.imagen not in disponibles and (n.id, n.imagen) not in previas:
+                faltan.setdefault(n.imagen, []).append(composicion.clave_de(n))
+        if faltan:
+            detalle = "; ".join(f"'{img}' (de {', '.join(vms)})" for img, vms in faltan.items())
+            hay = ", ".join(sorted(disponibles)) or "ninguna"
+            raise ErrorServicio(
+                f"Imagen no disponible en el clúster: {detalle}. Imágenes disponibles: {hay}. "
+                "Elija otro flavor o imagen para esas VMs, o importe la imagen que necesita.")
 
     def listar_zonas(self) -> list[dict]:
         """Lista las zonas de disponibilidad reales vistas en los hosts ya
@@ -389,8 +416,12 @@ class ServicioSlices:
         return copy.deepcopy(CATALOGO_TOPOLOGIAS)
 
     def listar_flavors(self) -> list[dict[str, Any]]:
+        """``disponible``: si la imagen del flavor está en el clúster (None si
+        el driver no lo puede saber)."""
+        disponibles = self._imagenes_disponibles()
         return [{"nombre": f.nombre, "vcpu": f.vcpu, "ram_mb": f.ram_mb,
-                 "disco_gb": f.disco_gb, "imagen": f.imagen}
+                 "disco_gb": f.disco_gb, "imagen": f.imagen,
+                 "disponible": None if disponibles is None else f.imagen in disponibles}
                 for f in CATALOGO_FLAVORS.values()]
 
     def _construir(self, slice_id: str, nombre: str, usuario: str, spec: dict) -> Slice:
@@ -561,7 +592,7 @@ class ServicioSlices:
             try:
                 for op in operaciones:
                     self._aplicar_operacion(trabajo, op)
-                self._validar_imagenes(trabajo)
+                self._validar_imagenes(trabajo, original=slc)
             except ValueError as exc:
                 raise ErrorServicio(str(exc)) from None
 
@@ -727,6 +758,7 @@ class ServicioSlices:
                     "imagen": n.imagen, "host": n.host_id, "estado": n.estado,
                     "acceso_internet": n.acceso_internet, "interfaces": interfaces,
                     "puerto_ssh": n.puerto_ssh, "ip_acceso": n.ip_acceso,
+                    "ssh": self._comando_ssh(n) if activo else None,
                 })
             claves = {n.id: composicion.clave_de(n) for n in slc.nodos}
             enlaces = [{"id": e.id, "a": claves.get(e.nodo_origen), "b": claves.get(e.nodo_destino),
@@ -735,6 +767,26 @@ class ServicioSlices:
                     "estado": slc.estado.value, "tipo": slc.tipo_topologia.value,
                     "zona": slc.zona_disponibilidad, "vlan_servicio": slc.vlan_servicio,
                     "nodos": nodos, "enlaces": enlaces}
+
+    @staticmethod
+    def _comando_ssh(n: Any) -> str | None:
+        """Comando SSH listo para copiar hacia la VM (R5, acceso entrante).
+
+        Linux: la VM se publica con DNAT en un puerto de su worker, pero la IP
+        del worker es de la red de gestión y no se alcanza desde fuera (29-nov):
+        se salta por el headnode con ProxyJump (``BASTION_SSH``). OpenStack: la
+        IP de acceso ya es externa, SSH directo."""
+        cred = direccionamiento.CREDENCIALES.get(n.flavor)
+        usuario = cred[0] if cred else "<usuario>"
+        if n.puerto_ssh:
+            worker = getattr(cfg_cluster, "WORKERS", {}).get(n.host_id, {})
+            ip_worker = worker.get("ip", n.host_id)
+            bastion = getattr(cfg_cluster, "BASTION_SSH", None)
+            salto = f"-J {bastion} " if bastion else ""
+            return f"ssh {salto}-p {n.puerto_ssh} {usuario}@{ip_worker}"
+        if n.ip_acceso:
+            return f"ssh {usuario}@{n.ip_acceso}"
+        return None
 
     def eliminar_slice(self, usuario: str, slice_id: str) -> dict[str, Any]:
         usuario = self._usuario(usuario)
@@ -801,6 +853,11 @@ class ServicioSlices:
 
     def listar_trabajos(self, usuario: str, todos: bool = False) -> list[dict[str, Any]]:
         return self._cola().listar(None if todos else self._usuario(usuario))
+
+    def purgar_trabajos(self, usuario: str, todos: bool = False) -> dict[str, Any]:
+        """Limpia del historial los trabajos ya terminados (propios, o de
+        todos si ``todos``, solo para admin desde la API)."""
+        return {"purgados": self._cola().purgar(None if todos else self._usuario(usuario))}
 
     def esperar_trabajo(self, trabajo_id: str, timeout: float | None = None) -> dict[str, Any]:
         return self._cola().esperar(trabajo_id, timeout)
@@ -887,11 +944,14 @@ class ServicioSlices:
                     for n in s.nodos:
                         if n.host_id in disco_por_host:
                             disco_por_host[n.host_id] += n.disco_gb
+            plataforma = self.plataforma()
             salida_hosts = [{
-                "host": h.id, "zona": h.zona_disponibilidad,
+                "host": h.id, "nombre": h.nombre, "zona": h.zona_disponibilidad,
+                "plataforma": plataforma, "activo": h.activo,
                 "vcpu_usados": h.vcpu_usados, "vcpu_total": h.capacidad_vcpu,
                 "ram_usada_mb": h.ram_usados_mb, "ram_total_mb": h.capacidad_ram_mb,
                 "disco_usado_gb": round(disco_por_host[h.id], 2),
+                "disco_total_gb": h.capacidad_disco_gb,
             } for h in hosts]
             mios = []
             total = {"vcpu": 0, "ram_mb": 0, "disco_gb": 0.0}
@@ -907,6 +967,10 @@ class ServicioSlices:
                 total["ram_mb"] += r
                 total["disco_gb"] = round(total["disco_gb"] + d, 2)
             return {"hosts": salida_hosts, "mis_slices": mios, "total_mio": total}
+
+    def plataforma(self) -> str:
+        """'openstack' o 'linux', según el driver con el que corre el servicio."""
+        return "openstack" if "openstack" in type(self._driver).__name__.lower() else "linux"
 
     def monitoreo_uso(self, intervalo_s: float = 5.0) -> dict[str, Any]:
         """Uso REAL (CPU y RAM) de cada host y de sus VMs frente a lo ASIGNADO.
@@ -980,9 +1044,13 @@ class ServicioSlices:
         return _reconciliar(slices, hosts, driver, composicion.clave_de)
 
     def listar_imagenes(self) -> list[dict[str, Any]]:
+        """El catálogo, con ``disponible``: si la imagen está de verdad en el
+        clúster (None si el driver no lo puede saber)."""
+        disponibles = self._imagenes_disponibles()
         with self._lock:
             self._sincronizar()
-            return [dict(i) for i in self._imagenes.values()]
+            return [{**i, "disponible": None if disponibles is None else i["nombre"] in disponibles}
+                    for i in self._imagenes.values()]
 
     def importar_imagen(self, usuario: str, nombre: str, origen: str) -> dict[str, Any]:
         """Registra una imagen qcow2 en el catálogo tras validar el archivo.

@@ -231,8 +231,9 @@ def _mostrar_slice(d: dict[str, Any]) -> str:
                 # timeout, y piensa que el SSH entrante esta roto.
                 bastion = getattr(cfg_cluster, "BASTION_SSH", None)
                 if bastion:
-                    sal.append(f"  {n['clave']}: ssh -J {bastion} -p {n['puerto_ssh']} {usuario}@{ip_worker}"
-                               f"  (vm_ip={n['ip_acceso']})")
+                    comando = n.get("ssh") or (f"ssh -J {bastion} -p {n['puerto_ssh']} "
+                                               f"{usuario}@{ip_worker}")
+                    sal.append(f"  {n['clave']}: {comando}  (vm_ip={n['ip_acceso']})")
                 else:
                     sal.append(f"  {n['clave']}: ssh -p {n['puerto_ssh']} {usuario}@{ip_worker}"
                                f"  (vm_ip={n['ip_acceso']}; nota: puede requerir saltar por el headnode -- "

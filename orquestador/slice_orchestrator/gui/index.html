@@ -41,6 +41,10 @@
     <symbol id="i-escudo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m8.8 12 2.3 2.3 4.2-4.3" stroke-linecap="round"/></symbol>
     <symbol id="i-escoba" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 4 12.5 11.5M10 10l4 4-2.5 6.5L4 13z"/><path d="M7 16.5 5 19"/></symbol>
     <symbol id="i-cerrar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-lapiz" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-imagen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="m4 7 8 4 8-4M12 11v10"/></symbol>
+    <symbol id="i-pulso" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></symbol>
+    <symbol id="i-copiar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
   </defs>
 </svg>
 
@@ -127,6 +131,8 @@
         <button class="tab" data-tab="disenar" role="tab"><svg class="ico"><use href="#i-disenar"/></svg> Diseñar slice</button>
         <button class="tab" data-tab="trabajos" role="tab"><svg class="ico"><use href="#i-trabajos"/></svg> Trabajos <span class="badge" id="badge-trabajos"></span></button>
         <button class="tab" data-tab="recursos" role="tab"><svg class="ico"><use href="#i-recursos"/></svg> Recursos</button>
+        <button class="tab" data-tab="monitoreo" role="tab"><svg class="ico"><use href="#i-pulso"/></svg> Monitoreo</button>
+        <button class="tab" data-tab="imagenes" role="tab"><svg class="ico"><use href="#i-imagen"/></svg> Imágenes</button>
         <button class="tab" data-tab="red" role="tab"><svg class="ico"><use href="#i-red"/></svg> Red</button>
       </nav>
       <p class="lateral-titulo">Cuenta</p>
@@ -151,6 +157,7 @@
           <div class="barra-herramientas">
             <button type="button" id="btn-refrescar-slices" class="secundario"><svg class="ico"><use href="#i-refrescar"/></svg> Refrescar</button>
             <button type="button" id="btn-nuevo-slice" class="primario"><svg class="ico"><use href="#i-mas"/></svg> Nuevo slice</button>
+            <button type="button" id="btn-reconciliar" class="secundario" title="Compara lo que el orquestador cree desplegado con lo que reporta la infraestructura"><svg class="ico"><use href="#i-escudo"/></svg> Verificar estado real</button>
             <label id="toggle-todos-wrap" class="interruptor oculto">
               <input type="checkbox" id="toggle-todos"> Ver slices de todos los usuarios
             </label>
@@ -169,6 +176,15 @@
           <p id="slices-vacio" class="vacio oculto">Todavía no hay slices. Crea uno con <b>Nuevo slice</b>.</p>
           <p id="slices-conteo" class="pie-tabla"></p>
         </div>
+        <div class="tarjeta oculto" id="caja-reconciliar">
+          <div class="barra-herramientas">
+            <h2 class="sin-margen">Estado deseado vs. estado real</h2>
+            <div class="espaciador"></div>
+            <button type="button" class="btn-icono" id="cerrar-reconciliar" aria-label="Cerrar"><svg class="ico"><use href="#i-cerrar"/></svg></button>
+          </div>
+          <p class="campo-ayuda">Por cada slice activo, se pregunta al driver si cada VM sigue existiendo y encendida. Solo informa: no corrige nada.</p>
+          <div id="reconciliar-resultado"></div>
+        </div>
       </section>
 
       <!-- ---------- Detalle de un slice ---------- -->
@@ -183,6 +199,7 @@
               <button type="button" class="btn-accion" id="det-volver" title="Volver a la lista"><svg class="ico"><use href="#i-volver"/></svg></button>
               <button type="button" class="btn-accion" id="det-refrescar" title="Refrescar"><svg class="ico"><use href="#i-refrescar"/></svg></button>
               <button type="button" class="btn-accion" id="det-exportar" title="Exportar plantilla"><svg class="ico"><use href="#i-descargar"/></svg></button>
+              <button type="button" class="btn-accion" id="det-editar" title="Editar slice (agregar/quitar nodos y enlaces)"><svg class="ico"><use href="#i-lapiz"/></svg></button>
               <button type="button" class="btn-accion" id="det-desplegar" title="Desplegar"><svg class="ico"><use href="#i-play"/></svg></button>
               <button type="button" class="btn-accion peligro" id="det-eliminar" title="Eliminar slice"><svg class="ico"><use href="#i-basura"/></svg></button>
             </div>
@@ -231,7 +248,7 @@
                 <label for="d-nombre">Nombre del slice</label>
                 <input type="text" id="d-nombre" placeholder="mi-slice-1" maxlength="30" required
                        aria-describedby="d-nombre-ayuda">
-                <p class="campo-ayuda" id="d-nombre-ayuda">Minúsculas, números y guiones, de 1 a 30 caracteres.</p>
+                <p class="campo-ayuda" id="d-nombre-ayuda">Letras, números, guiones y guiones bajos, de 1 a 30 caracteres.</p>
                 <p class="campo-error oculto" id="d-nombre-error" role="alert"></p>
               </div>
 
@@ -255,7 +272,15 @@
 
               <div class="campo">
                 <label for="d-zona">Zona de disponibilidad</label>
-                <select id="d-zona"><option value="">Sin especificar</option></select>
+                <select id="d-zona" required aria-describedby="d-zona-error"><option value="">Elige una zona…</option></select>
+                <p class="campo-error oculto" id="d-zona-error" role="alert"></p>
+              </div>
+
+              <div class="campo">
+                <label for="d-flavor">Flavor de las VMs</label>
+                <select id="d-flavor" aria-describedby="d-flavor-ayuda d-flavor-error"></select>
+                <p class="campo-ayuda" id="d-flavor-ayuda">Se usa en todas las VMs; abajo puedes cambiarlo para alguna en particular.</p>
+                <p class="campo-error oculto" id="d-flavor-error" role="alert"></p>
               </div>
 
               <details class="seccion-plegable">
@@ -272,14 +297,16 @@
               </details>
 
               <details class="seccion-plegable">
-                <summary>Capacidad e Internet <span class="contador-chip" id="contador-opciones"></span></summary>
-                <p class="campo-ayuda">Opcional — lo que dejes en blanco usa el flavor por defecto.</p>
+                <summary>Flavor, imagen e Internet <span class="contador-chip" id="contador-opciones"></span></summary>
+                <p class="campo-ayuda">Opcional, por VM: elige un flavor y una imagen del catálogo, y si quieres ajusta vCPU, RAM o disco. Lo que dejes en blanco usa el flavor por defecto.</p>
                 <div id="d-lista-capacidad"></div>
-                <div class="fila-compacta">
-                  <select id="cap-nodo"></select>
-                  <input type="number" id="cap-vcpu" min="1" max="8" placeholder="vCPU">
-                  <input type="number" id="cap-ram" min="256" max="16384" placeholder="RAM MB">
-                  <input type="number" id="cap-disco" min="1" max="100" step="0.5" placeholder="Disco GB">
+                <div class="fila-capacidad">
+                  <label>VM<select id="cap-nodo"></select></label>
+                  <label>Flavor<select id="cap-flavor"></select></label>
+                  <label class="ancho-2">Imagen<select id="cap-imagen"></select></label>
+                  <label>vCPU<input type="number" id="cap-vcpu" min="1" max="8" placeholder="—"></label>
+                  <label>RAM MB<input type="number" id="cap-ram" min="256" max="16384" step="128" placeholder="—"></label>
+                  <label>Disco GB<input type="number" id="cap-disco" min="1" max="100" step="0.5" placeholder="—"></label>
                   <button type="button" id="cap-agregar" class="secundario chico">Fijar</button>
                 </div>
                 <div id="d-lista-internet"></div>
@@ -336,6 +363,7 @@
         <div class="tarjeta">
           <div class="barra-herramientas">
             <button type="button" id="btn-refrescar-trabajos" class="secundario"><svg class="ico"><use href="#i-refrescar"/></svg> Refrescar</button>
+            <button type="button" id="btn-purgar-trabajos" class="secundario" title="Borra del historial los trabajos ya terminados (no toca los pendientes ni los en curso)"><svg class="ico"><use href="#i-escoba"/></svg> Limpiar historial</button>
             <label class="interruptor solo-admin"><input type="checkbox" id="toggle-todos-trabajos"> Ver trabajos de todos los usuarios</label>
             <p class="campo-ayuda sin-margen">Los despliegues y eliminaciones se atienden en orden de llegada (FIFO). La tabla se actualiza sola.</p>
           </div>
@@ -371,11 +399,19 @@
         <div class="tarjetas-resumen" id="resumen-recursos"></div>
         <div class="tarjeta">
           <div class="barra-herramientas">
-            <h2 class="sin-margen">Uso por servidor</h2>
+            <h2 class="sin-margen">Servidores y zonas de disponibilidad</h2>
             <div class="espaciador"></div>
+            <span class="leyenda-colores"><i class="c-ok"></i>&lt; 70 % <i class="c-alto"></i>70–90 % <i class="c-lleno"></i>&gt; 90 %</span>
             <button type="button" id="btn-refrescar-recursos" class="secundario"><svg class="ico"><use href="#i-refrescar"/></svg> Refrescar</button>
           </div>
-          <div id="barras-hosts" class="barras-hosts"></div>
+          <p class="campo-ayuda">Recursos <b>asignados</b> por el orquestador (lo reservado por las VMs de los slices activos). El uso real medido está en <b>Monitoreo</b>.</p>
+          <div class="tabla-scroll">
+            <table id="tabla-hosts" class="tabla tabla-hosts">
+              <thead><tr><th>Zona</th><th>Servidor</th><th>Plataforma</th><th>Estado</th><th>vCPU</th><th>RAM</th><th>Disco</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="hosts-vacio" class="vacio oculto">No se detectaron servidores.</p>
         </div>
         <div class="tarjeta">
           <h2>Mis slices activos</h2>
@@ -386,6 +422,64 @@
             </table>
           </div>
           <p id="recursos-total" class="pie-tabla"></p>
+        </div>
+      </section>
+
+      <!-- ---------- Monitoreo en vivo ---------- -->
+      <section id="tab-monitoreo" class="panel-tab oculto">
+        <div class="tarjeta">
+          <div class="barra-herramientas">
+            <button type="button" id="btn-medir" class="secundario"><svg class="ico"><use href="#i-refrescar"/></svg> Medir ahora</button>
+            <label class="interruptor"><input type="checkbox" id="toggle-en-vivo"> En vivo (cada 5 s)</label>
+            <div class="espaciador"></div>
+            <span class="leyenda-colores"><i class="c-ok"></i>&lt; 70 % <i class="c-alto"></i>70–90 % <i class="c-lleno"></i>&gt; 90 %</span>
+          </div>
+          <p class="campo-ayuda" id="monitoreo-estado">Uso <b>real</b> de CPU y RAM de cada servidor, medido por SSH durante 2 s (lo que consumen de verdad las VMs, no lo que tienen reservado).</p>
+          <div class="tabla-scroll">
+            <table id="tabla-monitoreo" class="tabla tabla-hosts">
+              <thead><tr><th>Servidor</th><th>Zona</th><th>CPU real</th><th>RAM real</th><th>vCPU asignadas</th><th>VMs</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="tarjeta solo-admin">
+          <h2>Por VM</h2>
+          <p class="campo-ayuda">Una VM en rojo está saturada (p. ej. con <span class="mono">stress-ng --cpu 1</span> dentro).</p>
+          <div class="tabla-scroll">
+            <table id="tabla-monitoreo-vms" class="tabla tabla-hosts">
+              <thead><tr><th>Servidor</th><th>VM</th><th>vCPU</th><th>CPU</th><th>RAM usada / asignada</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="monitoreo-vms-vacio" class="vacio oculto">Sin VMs en ejecución.</p>
+        </div>
+      </section>
+
+      <!-- ---------- Imágenes ---------- -->
+      <section id="tab-imagenes" class="panel-tab oculto">
+        <div class="tarjeta">
+          <h2>Importar imagen</h2>
+          <p class="campo-ayuda">La imagen qcow2 debe estar ya en el servidor del orquestador (p. ej. subida con <span class="mono">scp</span>). Se valida su firma qcow2, se registra con su tamaño y SHA-256 y queda lista para desplegar: en el clúster Linux se copia al repositorio de imágenes y en OpenStack se sube a Glance.</p>
+          <form id="form-imagen" class="fila-formulario" novalidate>
+            <label>Nombre<input type="text" id="img-nombre" autocomplete="off" placeholder="ubuntu-22.04.qcow2"></label>
+            <label>Ruta en el servidor<input type="text" id="img-origen" autocomplete="off" placeholder="/home/ubuntu/imagenes/ubuntu-22.04.qcow2"></label>
+            <button type="submit" class="primario"><svg class="ico"><use href="#i-mas"/></svg> Importar</button>
+          </form>
+          <p id="img-mensaje" class="mensaje oculto" role="status"></p>
+        </div>
+        <div class="tarjeta">
+          <div class="barra-herramientas">
+            <h2 class="sin-margen">Catálogo de imágenes</h2>
+            <div class="espaciador"></div>
+            <button type="button" id="btn-refrescar-imagenes" class="secundario"><svg class="ico"><use href="#i-refrescar"/></svg> Refrescar</button>
+          </div>
+          <div class="tabla-scroll">
+            <table id="tabla-imagenes" class="tabla">
+              <thead><tr><th>Imagen</th><th>En el clúster</th><th>Origen</th><th>Tamaño</th><th>Importada por</th><th class="col-acciones">Acciones</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p class="pie-tabla">Las imágenes del catálogo base no se pueden borrar, ni una imagen que use algún slice.</p>
         </div>
       </section>
 
@@ -461,6 +555,67 @@
     <div class="dialogo-acciones">
       <button type="button" class="secundario" id="clave-cancelar">Cancelar</button>
       <button type="submit" class="primario" id="clave-guardar">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Editar un slice (borrador o desplegado) -->
+<dialog id="dlg-editar" class="dialogo dialogo-ancho">
+  <form id="form-editar" method="dialog" novalidate>
+    <div class="dialogo-cabecera">
+      <h2>Editar <span class="mono" id="ed-nombre"></span></h2>
+      <button type="button" class="btn-icono" id="ed-cerrar" aria-label="Cerrar"><svg class="ico"><use href="#i-cerrar"/></svg></button>
+    </div>
+    <p class="campo-ayuda" id="ed-ayuda"></p>
+
+    <div id="ed-fila-zona">
+      <h4 class="ed-titulo">Zona de disponibilidad</h4>
+      <div class="fila-capacidad">
+        <label class="ancho-2">Zona<select id="ed-zona"></select></label>
+        <button type="button" id="ed-cambiar-zona" class="secundario chico">Cambiar zona</button>
+      </div>
+    </div>
+
+    <h4 class="ed-titulo">Agregar una VM</h4>
+    <div class="fila-capacidad">
+      <label>Flavor<select id="ed-flavor"></select></label>
+      <label class="ancho-2">Imagen<select id="ed-imagen"></select></label>
+      <label>Conectar a<select id="ed-conectar"></select></label>
+      <label class="check-en-fila"><input type="checkbox" id="ed-internet"> Internet</label>
+      <button type="button" id="ed-agregar-nodo" class="secundario chico">Agregar VM</button>
+    </div>
+
+    <h4 class="ed-titulo">Enlaces</h4>
+    <div class="fila-capacidad">
+      <label>Entre<select id="ed-enl-a"></select></label>
+      <label>y<select id="ed-enl-b"></select></label>
+      <button type="button" id="ed-agregar-enlace" class="secundario chico">Agregar enlace</button>
+      <label class="ancho-2">Enlace existente<select id="ed-enl-quitar"></select></label>
+      <button type="button" id="ed-quitar-enlace" class="secundario chico">Quitar enlace</button>
+    </div>
+
+    <h4 class="ed-titulo">VMs existentes</h4>
+    <div class="fila-capacidad">
+      <label>VM<select id="ed-nodo"></select></label>
+      <button type="button" id="ed-eliminar-nodo" class="secundario chico peligro">Eliminar VM</button>
+      <button type="button" id="ed-internet-si" class="secundario chico">Dar Internet</button>
+      <button type="button" id="ed-internet-no" class="secundario chico">Quitar Internet</button>
+    </div>
+    <div class="fila-capacidad" id="ed-fila-capacidad">
+      <label>Flavor<select id="ed-cap-flavor"></select></label>
+      <label class="ancho-2">Imagen<select id="ed-cap-imagen"></select></label>
+      <label>vCPU<input type="number" id="ed-cap-vcpu" min="1" max="8" placeholder="—"></label>
+      <label>RAM MB<input type="number" id="ed-cap-ram" min="256" max="16384" step="128" placeholder="—"></label>
+      <label>Disco GB<input type="number" id="ed-cap-disco" min="1" max="100" step="0.5" placeholder="—"></label>
+      <button type="button" id="ed-capacidad" class="secundario chico">Cambiar capacidad</button>
+    </div>
+
+    <h4 class="ed-titulo">Cambios por aplicar <span class="contador-chip" id="ed-contador"></span></h4>
+    <ol id="ed-lista" class="ed-lista"></ol>
+    <p id="ed-mensaje" class="mensaje oculto" role="status"></p>
+    <div class="dialogo-acciones">
+      <button type="button" class="secundario" id="ed-cancelar">Cancelar</button>
+      <button type="submit" class="primario" id="ed-aplicar">Aplicar cambios</button>
     </div>
   </form>
 </dialog>
