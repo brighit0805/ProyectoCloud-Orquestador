@@ -428,6 +428,16 @@ class FiltroCapacidadRAM(Filtro):
         return host.ram_disponible_con_overcommit_mb >= nodo.ram_mb
 
 
+def disco_requerido_gb(nodo):
+    """Disco que Nova/Placement reservara realmente para el nodo.
+    OpenStack redondea el flavor hacia arriba (2.5 -> 3 GB, 3.5 -> 4 GB).
+    Con ORQ_DISCO_DELGADO=1 el scheduler cuenta esos enteros; sin la
+    variable el comportamiento no cambia."""
+    if os.environ.get("ORQ_DISCO_DELGADO", "").strip().lower() in ("1", "true", "si", "yes"):
+        return float(math.ceil(nodo.disco_gb))
+    return nodo.disco_gb
+
+
 class FiltroCapacidadDisco(Filtro):
     """Descarta hosts sin disco suficiente. Se ignora si capacidad_disco_gb == 0."""
     nombre = "capacidad_disco"
@@ -435,7 +445,7 @@ class FiltroCapacidadDisco(Filtro):
     def aceptar(self, host: Host, nodo: Nodo, contexto: dict[str, Any]) -> bool:
         if host.capacidad_disco_gb <= 0:
             return True  # disco no informado, no filtrar
-        return host.disco_disponible_gb >= nodo.disco_gb
+        return host.disco_disponible_gb >= disco_requerido_gb(nodo)
 
 
 class FiltroCongestionFutura(Filtro):
@@ -853,7 +863,7 @@ class Scheduler:
             # Reservar en la copia (para que los nodos siguientes vean la capacidad reducida)
             mejor_host.vcpu_usados += nodo.vcpu
             mejor_host.ram_usados_mb += nodo.ram_mb
-            mejor_host.disco_usado_gb += nodo.disco_gb
+            mejor_host.disco_usado_gb += disco_requerido_gb(nodo)
 
             asignacion[nodo.id] = mejor_host.id
             contexto["asignacion_parcial"] = dict(asignacion)

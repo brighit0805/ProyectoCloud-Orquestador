@@ -76,6 +76,13 @@ class ModoOpenStack(str, Enum):
     REAL = "real"
 
 
+
+def _egress_restringido() -> bool:
+    """ORQ_RESTRINGIR_EGRESS=1: las VMs sin acceso_internet quedan sin salida
+    a Internet (opt-in; sin la variable el comportamiento no cambia)."""
+    return os.environ.get("ORQ_RESTRINGIR_EGRESS", "").strip().lower() in ("1", "true", "si", "yes")
+
+
 class DriverOpenStackError(Exception):
     """Error al hablar con OpenStack (respuesta inesperada, recurso faltante...)."""
 
@@ -712,6 +719,41 @@ class DriverOpenStack:
         logger.info("[OPENSTACK] security group de acceso SSH asegurado: %s (%s)", nombre, sg_id)
         return sg_id
 
+    def _asegurar_security_group_acceso_sin_internet(self) -> str:
+        """Security group para VMs SIN acceso_internet (Anexo 1: solo vm4 y vm5
+        salen a Internet). Igual que orq-acceso-ssh pero el egress queda
+        limitado a la red externa del cluster (10.60.110.0/24) y al metadata.
+        Solo se usa con ORQ_RESTRINGIR_EGRESS=1."""
+        with self._lock_sg:
+            nombre = "orq-acceso-ssh-sin-internet"
+            sg_id = self._buscar("security-groups", nombre, "security-groups")
+            if sg_id:
+                return sg_id
+            c = self.config
+            r = self._api("admin", "POST", c.neutron + "/security-groups", esperado=(201,),
+                          cuerpo={"security_group": {
+                              "name": nombre, "project_id": self.proyecto_id,
+                              "description": "R5: SSH entrante; egress solo a la red externa del cluster"}})
+            sg_id = r.json()["security_group"]["id"]
+            rr = self._api("admin", "GET", c.neutron + "/security-group-rules",
+                           params={"security_group_id": sg_id, "direction": "egress"})
+            for regla in rr.json().get("security_group_rules", []):
+                if regla.get("security_group_id") == sg_id and regla.get("direction") == "egress":
+                    self._api("admin", "DELETE", f"{c.neutron}/security-group-rules/{regla['id']}",
+                              esperado=(204,), tolerar=(404,))
+            reglas = (
+                {"direction": "ingress", "protocol": "tcp", "port_range_min": 22, "port_range_max": 22},
+                {"direction": "ingress", "protocol": "icmp"},
+                {"direction": "egress", "remote_ip_prefix": "10.60.110.0/24"},
+                {"direction": "egress", "remote_ip_prefix": "169.254.169.254/32"},
+            )
+            for regla in reglas:
+                cuerpo = {"security_group_id": sg_id, "ethertype": "IPv4", **regla}
+                self._api("admin", "POST", c.neutron + "/security-group-rules",
+                          esperado=(201,), tolerar=(409,), cuerpo={"security_group_rule": cuerpo})
+            logger.info("[OPENSTACK] security group sin Internet asegurado: %s (%s)", nombre, sg_id)
+            return sg_id
+
     def _crear_puerto(self, nombre: str, red_id: str, mac: str | None, ip: str | None,
                       subred_id: str | None, security_group_ids: list[str] | None = None) -> str:
         existente = self._buscar("ports", nombre, "ports")
@@ -759,7 +801,10 @@ class DriverOpenStack:
                 self._ips_puerto.get((nombre_vm, nombre_red)), self._subredes.get(nombre_red)))
         if acceso is not None:
             ext_id = self._buscar_red_externa()
-            sg_acceso = self._asegurar_security_group_acceso()
+            if acceso.get("internet", True) is False and _egress_restringido():
+                sg_acceso = self._asegurar_security_group_acceso_sin_internet()
+            else:
+                sg_acceso = self._asegurar_security_group_acceso()
             puertos.append(self._crear_puerto(self._nombre_puerto(nombre_vm, "acceso"), ext_id,
                                               acceso.get("mac"), None, None,
                                               security_group_ids=[sg_acceso]))
@@ -989,8 +1034,15 @@ class DriverOpenStack:
             # compute node. Usamos el minimo entre lo que informa Placement y
             # el disk_available_least real de Nova, para que nuestra decision
             # SIEMPRE coincida con lo que Nova aceptaria.
+            # ORQ_DISCO_DELGADO=1 (opt-in, por defecto apagado): los discos de las
+            # VMs son qcow2 delgados sobre la imagen base, asi que ocupan mucho
+            # menos que su tamano virtual. Con workers de disco chico, el minimo
+            # con disk_available_least impide alojar topologias grandes aunque
+            # Placement (quien decide de verdad en Nova) las acepte. Con el flag,
+            # solo manda Placement.
             disco_disponible_least = h.get("disk_available_least")
-            if disco_disponible_least is not None and capacidad_disco_gb > 0:
+            if (os.environ.get("ORQ_DISCO_DELGADO", "").strip().lower() not in ("1", "true", "si", "yes")
+                    and disco_disponible_least is not None and capacidad_disco_gb > 0):
                 disponible_placement = capacidad_disco_gb - disco_usado_gb
                 disponible_real = min(disponible_placement, float(disco_disponible_least))
                 disco_usado_gb = capacidad_disco_gb - disponible_real

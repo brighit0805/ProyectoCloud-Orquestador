@@ -342,7 +342,8 @@ def _interfaz_acceso(slc: Slice, nodo, config: dict | None):
     if config.get("red_libvirt"):                   # NIC NAT de libvirt con DHCP
         mac = direccionamiento.mac_acceso(slc.id, nodo.id)
         nic = direccionamiento.InterfazAcceso(mac=mac, red_libvirt=config["red_libvirt"])
-        return nic, {"mac": mac, "red_libvirt": config["red_libvirt"]}
+        return nic, {"mac": mac, "red_libvirt": config["red_libvirt"],
+                     "internet": bool(nodo.acceso_internet)}
     clave = nodo.nombre.rsplit("-", 1)[-1]          # "demo-ex1-vm1" -> "vm1"
     ip = config["ips"].get(clave)
     if ip is None:
@@ -354,7 +355,8 @@ def _interfaz_acceso(slc: Slice, nodo, config: dict | None):
     nic = direccionamiento.InterfazAcceso(
         mac=mac, ip=ip, prefijo=config.get("prefijo", 24),
         gateway=config["gateway"], vlan=config.get("vlan"))
-    return nic, {"vlan": config.get("vlan"), "mac": mac}
+    return nic, {"vlan": config.get("vlan"), "mac": mac,
+                 "internet": bool(nodo.acceso_internet)}
 
 
 def _puerto_ssh_determinista(slice_id: str, nodo_id: str) -> int:
