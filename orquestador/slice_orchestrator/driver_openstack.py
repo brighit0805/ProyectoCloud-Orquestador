@@ -530,8 +530,19 @@ class DriverOpenStack:
         disponibles = {img["name"]: img["id"] for img in r.json().get("images", [])}
         disponibles_norm = {_normalizar_nombre_imagen(n): id_ for n, id_ in disponibles.items()}
         for flavor in CATALOGO_FLAVORS.values():
+            # 1) nombre exacto (con o sin extensión): distingue 'ubuntu-24.04-...' de
+            #    'ubuntu-20.04-...', que el nombre normalizado ('ubuntu') confundiría.
+            sin_ext = flavor.imagen.rsplit(".", 1)[0]
+            exacto = next((id_ for n, id_ in disponibles.items()
+                           if n == flavor.imagen or n == sin_ext), None)
+            if exacto:
+                self.imagen_por_nombre[flavor.imagen] = exacto
+                continue
+            # 2) respaldo: nombre normalizado, SOLO si ningún otro flavor comparte esa base
             clave = _normalizar_nombre_imagen(flavor.imagen)
-            if clave in disponibles_norm:
+            comparten = [f for f in CATALOGO_FLAVORS.values()
+                         if _normalizar_nombre_imagen(f.imagen) == clave]
+            if clave in disponibles_norm and len(comparten) == 1:
                 self.imagen_por_nombre[flavor.imagen] = disponibles_norm[clave]
         if self.imagen_id_defecto is None and disponibles:
             self.imagen_id_defecto = next(iter(disponibles.values()))

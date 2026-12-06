@@ -213,7 +213,7 @@ class TestConfigDesdeModulo(unittest.TestCase):
         self.assertEqual(cfg.gestion_por_host,
                          {h: "ens4" for h in config_cluster.WORKERS})
         self.assertEqual(cfg.switch.puerto_por_host,
-                         {"server1": "ens4", "server2": "ens5", "server3": "ens6"})
+                         {"server1": "ens4", "server2": "ens5", "server3": "ens6", "server4": "ens7"})
         self.assertEqual(set(cfg.bridge_por_host), set(config_cluster.WORKERS))
 
 

@@ -39,6 +39,8 @@ PLANTILLA_SUBRED_BUS = "10.31.{n}.0/24"
 # Usuario y contraseña de las imágenes del laboratorio
 CREDENCIALES = {
     "ubuntu": ("ubuntu", "ubuntu"),
+    "ubuntu24": ("ubuntu", "ubuntu"),
+    "ubuntu20": ("ubuntu", "ubuntu"),
     "cirros": ("cirros", "gocubsgo"),
 }
 

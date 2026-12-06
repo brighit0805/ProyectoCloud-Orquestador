@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from slice_orchestrator import cli, composicion, vm_placement
-from slice_orchestrator.models import EstadoSlice, TipoTopologia
+from slice_orchestrator.models import CATALOGO_FLAVORS, EstadoSlice, TipoTopologia
 from slice_orchestrator.servicio_slices import (
     ErrorServicio,
     NoEncontrado,
@@ -531,7 +531,8 @@ class TestImagenes(unittest.TestCase):
 
     def test_el_catalogo_inicial_trae_las_imagenes_de_los_flavors(self):
         self.assertEqual({i["nombre"] for i in self.svc.listar_imagenes()},
-                         {"ubuntu-22.04.qcow2", "cirros-0.6.2.qcow2"})
+                         {"ubuntu-22.04.qcow2", "cirros-0.6.2.qcow2",
+                          "ubuntu-24.04-minimal-cloudimg-amd64.img", "ubuntu-20.04-cloudimg-amd64.img"})
 
     def test_importar_registra_tamano_y_hash_y_se_puede_usar(self):
         i = self.svc.importar_imagen("ana", "debian-12.qcow2", self.archivo())
@@ -554,7 +555,7 @@ class TestImagenes(unittest.TestCase):
         for nombre, origen in casos:
             with self.assertRaises(ErrorServicio, msg=nombre):
                 self.svc.importar_imagen("ana", nombre, origen)
-        self.assertEqual(len(self.svc.listar_imagenes()), 2)
+        self.assertEqual(len(self.svc.listar_imagenes()), len(CATALOGO_FLAVORS))
 
     def test_importar_sobre_placeholder_de_flavor_reemplaza_el_placeholder(self):
         """Regresion del hallazgo real del 18-nov-2026: 'ubuntu-22.04.qcow2' y

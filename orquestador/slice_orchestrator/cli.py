@@ -71,9 +71,10 @@ def _construir_servicio_linux_real(ruta_estado: str) -> ServicioSlices:
     from .driver_linux import DriverLinux, ModoDriver
 
     qinq = ConfigBroadcast.desde_modulo(cfg_cluster).qinq
+    zonas = cfg_cluster.zonas_linux() if hasattr(cfg_cluster, "zonas_linux") else {}
     hosts_config = [
         Host(nombre, nombre, cfg_cluster.uri(nombre), 16, 32768,
-             getattr(cfg_cluster, "ZONA_LINUX", "az-lab"))
+             zonas.get(nombre, getattr(cfg_cluster, "ZONA_LINUX", "az-lab")))
         for nombre in cfg_cluster.WORKERS
     ]
     driver = DriverLinux(modo=ModoDriver.REAL, hosts_conocidos=hosts_config,

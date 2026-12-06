@@ -65,6 +65,12 @@ CATALOGO_FLAVORS: dict[str, Flavor] = {
                      imagen="ubuntu-22.04.qcow2"),
     "cirros": Flavor("cirros", vcpu=1, ram_mb=512, disco_gb=1.0,
                      imagen="cirros-0.6.2.qcow2"),
+    # Ex2 (Anexo 1 del script de validación): 1 vCPU, 0.5 GB de RAM, 2.5 GB de disco.
+    # El archivo de la imagen en el repositorio/Glance debe llamarse EXACTAMENTE así.
+    "ubuntu24": Flavor("ubuntu24", vcpu=1, ram_mb=512, disco_gb=2.5,
+                       imagen="ubuntu-24.04-minimal-cloudimg-amd64.img"),
+    "ubuntu20": Flavor("ubuntu20", vcpu=1, ram_mb=512, disco_gb=2.5,
+                       imagen="ubuntu-20.04-cloudimg-amd64.img"),
 }
 
 FLAVOR_POR_DEFECTO = "ubuntu"

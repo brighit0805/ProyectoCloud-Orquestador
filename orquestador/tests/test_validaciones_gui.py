@@ -54,9 +54,11 @@ class TestServicioImagenes(unittest.TestCase):
     def test_catalogo_marca_disponibles(self, _):
         svc = ServicioSlices()
         img = {i["nombre"]: i["disponible"] for i in svc.listar_imagenes()}
-        self.assertEqual(img, {"ubuntu-22.04.qcow2": False, "cirros-0.6.2.qcow2": True})
+        self.assertEqual(img, {"ubuntu-22.04.qcow2": False, "cirros-0.6.2.qcow2": True,
+                               "ubuntu-24.04-minimal-cloudimg-amd64.img": False,
+                               "ubuntu-20.04-cloudimg-amd64.img": False})
         fl = {f["nombre"]: f["disponible"] for f in svc.listar_flavors()}
-        self.assertEqual(fl, {"ubuntu": False, "cirros": True})
+        self.assertEqual(fl, {"ubuntu": False, "cirros": True, "ubuntu24": False, "ubuntu20": False})
 
     def test_no_deja_crear_con_imagen_que_no_esta_en_el_cluster(self, _):
         svc = ServicioSlices()

@@ -48,6 +48,21 @@ OVS_SWITCHES = {
 # o usar otro nombre de zona aquí.
 ZONA_LINUX = "az-lab"
 
+
+def zonas_linux() -> "dict[str, str]":
+    """Zona de cada servidor Linux. Por defecto todos están en ZONA_LINUX; la variable
+    ORQ_ZONAS_LINUX ("server1=az-hn,server3=az-s3") cambia la zona de los servidores
+    nombrados SIN editar este archivo (ej.: sacar server1 de az-lab para el Ex2, o dar
+    una zona propia a cada servidor al preparar la carga previa)."""
+    import os
+    zonas = {}
+    for par in os.environ.get("ORQ_ZONAS_LINUX", "").split(","):
+        if "=" in par:
+            host, zona = par.split("=", 1)
+            if host.strip() in WORKERS and zona.strip():
+                zonas[host.strip()] = zona.strip()
+    return zonas
+
 # Imágenes base que deben existir en el pool de CADA server
 IMAGENES_BASE = ["cirros-0.6.2.qcow2", "ubuntu-22.04.qcow2"]
 # Carpeta EN EL HEADNODE (quien orquesta) con las imágenes base: el orquestador las copia a cada server al desplegar
