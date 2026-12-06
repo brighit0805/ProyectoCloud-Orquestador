@@ -28,9 +28,9 @@ WORKERS = {
     "server1": {"ip": "192.168.201.1", "bridge": "br-int", "uplink": "ens4", "uplink_datos": "ens3"},
     "server2": {"ip": "192.168.201.2", "bridge": "br-int", "uplink": "ens4", "uplink_datos": "ens3"},
     "server3": {"ip": "192.168.201.3", "bridge": "br-int", "uplink": "ens4", "uplink_datos": "ens3"},
-    # server4 (192.168.201.4) existe pero NO es un worker KVM: sin br-int/libvirt/OVS visibles y el
-    # headnode no entra por SSH (24-nov). Descomentar solo si Germán confirma que se usa y lo habilitan.
-    # "server4": {"ip": "192.168.201.4", "bridge": "br-int"},
+    # server4: worker KVM desde 6-dic (libvirt, pool default, br-int y NOPASSWD sudo preparados;
+    # puerto ens7 de ovs1 verificado por fdb/show con la MAC de su ens3).
+    "server4": {"ip": "192.168.201.4", "bridge": "br-int", "uplink": "ens4", "uplink_datos": "ens3"},
 }
 
 # Switches OVS dedicados del clúster Linux (Fase 2, nodos separados de los KVM workers).
@@ -123,7 +123,7 @@ VLAN_POR_HOST = False
 # server (fuera del alcance de este cambio).
 SWITCH_OVS = {
     "destino_ssh": "ubuntu@192.168.201.5",
-    "puerto_por_host": {"server1": "ens4", "server2": "ens5", "server3": "ens6"},
+    "puerto_por_host": {"server1": "ens4", "server2": "ens5", "server3": "ens6", "server4": "ens7"},
 }
 # NOTA (28-nov): se probó en vivo un esquema anterior de una sola S-VLAN fija
 # (100) para todo el clúster (CONTROL_BROADCAST["qinq"]). Confirmó que
