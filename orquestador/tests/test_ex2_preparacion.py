@@ -16,10 +16,10 @@ class _Resp:
 
 class TestPreparacionEx2(unittest.TestCase):
     def test_flavors_del_anexo_1(self):
-        for nombre, imagen in (("ubuntu24", "ubuntu-24.04-minimal-cloudimg-amd64.img"),
-                               ("ubuntu20", "ubuntu-20.04-cloudimg-amd64.img")):
+        for nombre, imagen, disco in (("ubuntu24", "ubuntu-24.04-minimal-cloudimg-amd64.img", 3.5),
+                                      ("ubuntu20", "ubuntu-20.04-cloudimg-amd64.img", 2.5)):
             f = CATALOGO_FLAVORS[nombre]
-            self.assertEqual((f.vcpu, f.ram_mb, f.disco_gb, f.imagen), (1, 512, 2.5, imagen))
+            self.assertEqual((f.vcpu, f.ram_mb, f.disco_gb, f.imagen), (1, 512, disco, imagen))
             self.assertIn(nombre, direccionamiento.CREDENCIALES)
 
     def test_zonas_por_servidor_con_variable_de_entorno(self):
