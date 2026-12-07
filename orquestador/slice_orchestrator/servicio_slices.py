@@ -45,6 +45,7 @@ crear el servicio. El almacén depende de la extensión de la ruta:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -57,6 +58,11 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+try:                                   # exclusión entre procesos (solo POSIX)
+    import fcntl
+except ImportError:                    # pragma: no cover -- Windows
+    fcntl = None  # type: ignore[assignment]
 
 from . import composicion, control_broadcast, direccionamiento, network_manager, serializacion
 from .cola_trabajos import ColaTrabajos, ErrorCola
@@ -269,6 +275,40 @@ class ServicioSlices:
             raise ErrorServicio("Usuario inválido: use 1 a 64 caracteres (letras, números, . _ @ + -)")
         return usuario
 
+    @contextlib.contextmanager
+    def _bloqueo_despliegue(self, espera_max_s: float = 900.0):
+        """Exclusión ENTRE PROCESOS para desplegar (hallazgo R1B-02, 7-dic).
+
+        Cada ``desplegar_slice`` reserva sus VLAN/S-VLAN en memoria y solo las
+        guarda en la base al terminar (~50 s). Dos procesos CLI a la vez no se
+        veían y recibían las mismas etiquetas. Con este lock el segundo espera
+        a que el primero termine; al entrar, ``_propio`` -> ``_sincronizar``
+        ya lee las VLAN del primero. Solo aplica con SQLite (estado compartido).
+        Cuesta paralelismo: dos despliegues entre procesos se hacen en serie."""
+        if self._db is None or fcntl is None:
+            yield
+            return
+        ruta = Path(str(self._ruta) + ".deploy.lock")
+        fd = os.open(ruta, os.O_CREAT | os.O_RDWR, 0o666)
+        try:
+            limite = time.monotonic() + espera_max_s
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= limite:
+                        raise ErrorServicio(
+                            "Otro despliegue sigue en curso y no terminó a tiempo; "
+                            "reintente en unos minutos") from None
+                    time.sleep(0.2)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
     def _propio(self, usuario: str, slice_id: str) -> Slice:
         self._sincronizar()
         slc = self._slices.get(slice_id)
@@ -302,15 +342,28 @@ class ServicioSlices:
                     h.ram_usados_mb += n.ram_mb
         return hosts
 
-    def _allocator(self) -> network_manager.VLANAllocator:
+    def _allocator(self, tolerante: bool = False) -> network_manager.VLANAllocator:
+        """Reconstruye el asignador con las VLAN de los slices activos.
+
+        Estricto por defecto: si dos slices activos comparten VLAN/S-VLAN
+        (estado heredado del hallazgo R1B-02), lanza RuntimeError para no
+        crear nada nuevo sobre una red inconsistente. ``tolerante=True`` es
+        solo para ELIMINAR: omite (con aviso en el log) al slice que choca,
+        de modo que se pueda borrar y así salir del estado inconsistente."""
         alloc = network_manager.VLANAllocator(
             inicio=int(getattr(cfg_cluster, "VLAN_INICIO", 3000)),
             fin=int(getattr(cfg_cluster, "VLAN_FIN", 3999)),
             por_host=self._vlan_por_host())
         for slc in self._slices.values():
             if slc.estado == EstadoSlice.ACTIVO:
-                alloc.restaurar(slc.id, [e.vlan_id for e in slc.enlaces if e.vlan_id is not None],
-                                slc.vlan_servicio, network_manager.hosts_por_vlan(slc))
+                try:
+                    alloc.restaurar(slc.id, [e.vlan_id for e in slc.enlaces if e.vlan_id is not None],
+                                    slc.vlan_servicio, network_manager.hosts_por_vlan(slc))
+                except RuntimeError as exc:
+                    if not tolerante:
+                        raise
+                    logger.warning("Asignador: %s comparte etiquetas con otro slice (%s); "
+                                   "se omite al reconstruir para poder eliminar", slc.id, exc)
         return alloc
 
     def _vlan_por_host(self) -> bool:
@@ -682,7 +735,7 @@ class ServicioSlices:
     def desplegar_slice(self, usuario: str, slice_id: str,
                         estrategia: str = "objetivo") -> dict[str, Any]:
         usuario = self._usuario(usuario)
-        with self._lock:
+        with self._bloqueo_despliegue(), self._lock:
             slc = self._propio(usuario, slice_id)
             if slc.estado not in (EstadoSlice.BORRADOR, EstadoSlice.ERROR):
                 raise ErrorServicio(f"El slice ya está '{slc.estado.value}'")
@@ -794,7 +847,8 @@ class ServicioSlices:
             slc = self._propio(usuario, slice_id)
             estaba_activo = slc.estado == EstadoSlice.ACTIVO
             if estaba_activo:
-                eliminar_slice(slc, self._inventario(), self._driver, self._allocator())
+                eliminar_slice(slc, self._inventario(), self._driver,
+                               self._allocator(tolerante=True))
             del self._slices[slice_id]
             self._tokens = {h: t for h, t in self._tokens.items() if t["slice_id"] != slice_id}
             self._guardar()
