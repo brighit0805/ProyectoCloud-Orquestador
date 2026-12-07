@@ -669,6 +669,23 @@ class DriverOpenStack:
     def _nombre_puerto(self, nombre_vm: str, destino: str) -> str:
         return f"{nombre_vm}:{destino}"
 
+    def _crear_regla_sg(self, cuerpo: dict) -> None:
+        """POST de una regla de security group con el ``project_id`` del slice.
+
+        Hallazgo 7-dic-2026 (prueba R5-03 en el cluster real): sin
+        ``project_id`` Neutron cuenta cada regla contra el proyecto del token
+        (admin), cuya cuota (100) se agotó con los slices del día; el POST
+        respondía 409 'Quota exceeded' y, como se toleraba el 409 (pensado
+        para 'la regla ya existe'), el grupo quedaba SIN reglas de entrada y el
+        log decía 'asegurado'. Ahora la regla se crea en el proyecto del slice
+        y un 409 por cuota se reporta como error."""
+        cuerpo = {**cuerpo, "project_id": self.proyecto_id}
+        r = self._api("admin", "POST", self.config.neutron + "/security-group-rules",
+                      esperado=(201,), tolerar=(409,), cuerpo={"security_group_rule": cuerpo})
+        if r.status_code == 409 and "quota" in str(r.text).lower():
+            raise DriverOpenStackError(
+                f"No se pudo crear la regla de security group (cuota agotada): {str(r.text)[:200]}")
+
     def _asegurar_security_group_acceso(self) -> str:
         """Crea (o reutiliza) el security group del puerto de acceso a
         Internet de cada VM -- R5: "Implementa las reglas de seguridad
@@ -714,8 +731,7 @@ class DriverOpenStack:
         for regla in reglas_ingress:
             cuerpo = {"security_group_id": sg_id, "direction": "ingress",
                       "ethertype": "IPv4", **regla}
-            self._api("admin", "POST", c.neutron + "/security-group-rules",
-                      esperado=(201,), tolerar=(409,), cuerpo={"security_group_rule": cuerpo})
+            self._crear_regla_sg(cuerpo)
         logger.info("[OPENSTACK] security group de acceso SSH asegurado: %s (%s)", nombre, sg_id)
         return sg_id
 
@@ -749,8 +765,7 @@ class DriverOpenStack:
             )
             for regla in reglas:
                 cuerpo = {"security_group_id": sg_id, "ethertype": "IPv4", **regla}
-                self._api("admin", "POST", c.neutron + "/security-group-rules",
-                          esperado=(201,), tolerar=(409,), cuerpo={"security_group_rule": cuerpo})
+                self._crear_regla_sg(cuerpo)
             logger.info("[OPENSTACK] security group sin Internet asegurado: %s (%s)", nombre, sg_id)
             return sg_id
 
