@@ -894,4 +894,8 @@ class Scheduler:
         self._ultimo_resultado = resultado
         logger.info("Scheduler: %d nodos asignados a %d hosts distintos en %.3f s",
                      len(asignacion), len(set(asignacion.values())), resultado.duracion_s)
+        # Traza explicable de cada decision (filtros, puntajes, host elegido)
+        # en el log de placement, para poder auditarla despues del despliegue.
+        for linea in resultado.explicacion_texto().splitlines()[1:]:
+            logger.info("Scheduler [%s] %s", slc.id, linea.strip())
         return resultado
