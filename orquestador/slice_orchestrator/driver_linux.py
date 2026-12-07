@@ -567,7 +567,23 @@ class DriverLinux:
         try:
             dom = conn.lookupByName(nombre_vm)
             xml = self._interfaz_xml(vlan_id, mac, self._bridge_para(host_uri), self.mtu_enlaces)
-            dom.attachDeviceFlags(xml, libvirt.VIR_DOMAIN_AFFECT_LIVE | libvirt.VIR_DOMAIN_AFFECT_CONFIG)
+            try:
+                dom.attachDeviceFlags(xml, libvirt.VIR_DOMAIN_AFFECT_LIVE | libvirt.VIR_DOMAIN_AFFECT_CONFIG)
+            except libvirt.libvirtError as exc:
+                if "does not support hotplugging" in str(exc) or "hotplug" in str(exc).lower():
+                    logger.warning("Hotplug no soportado para %s en %s; "
+                                   "fallback: apagar → agregar interfaz → reiniciar",
+                                   nombre_vm, host_uri)
+                    # 1) Añadir la interfaz a la config persistente (offline)
+                    dom.attachDeviceFlags(xml, libvirt.VIR_DOMAIN_AFFECT_CONFIG)
+                    # 2) Apagar la VM
+                    if dom.isActive():
+                        dom.destroy()
+                    # 3) Reiniciar la VM (con la nueva interfaz ya en su config)
+                    dom.create()
+                    logger.info("VM %s reiniciada con la nueva interfaz (fallback hotplug)", nombre_vm)
+                else:
+                    raise
             self.interfaces_conectadas[clave] = (vlan_id, mac)
         finally:
             conn.close()
